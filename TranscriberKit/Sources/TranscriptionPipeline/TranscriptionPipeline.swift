@@ -211,7 +211,7 @@ public struct TranscriptionPipeline: Sendable {
                 chunkTranscriber, samples: samples, speech: speech, dropsRepetitionLoops: filter.dropsRepetitionLoops, progress: progress
             )
         case .vadGroups(let groupTranscriber):
-            let groups = SpeechGrouper.groups(speech, settings: settings.segmentation)
+            let groups = SpeechGrouper.groups(speech, duration: AudioTime(samples: samples.count), settings: settings.segmentation)
             progress(.plannedChunks(count: groups.count))
             segments = try await transcribeConcurrently(groups, progress: progress) { group in
                 try await groupTranscriber.transcribe(group, of: samples, dropsRepetitionLoops: filter.dropsRepetitionLoops)

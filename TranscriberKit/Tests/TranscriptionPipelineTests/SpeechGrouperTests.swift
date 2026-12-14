@@ -8,7 +8,12 @@ struct SpeechGrouperTests {
     }
 
     private func groups(_ spans: [SpeechSpan]) -> [[Double]] {
-        SpeechGrouper.groups(spans, settings: .chunks).map { [$0.startSeconds, $0.endSeconds] }
+        SpeechGrouper.groups(spans, duration: AudioTime(seconds: 9), settings: .chunks).map { [$0.startSeconds, $0.endSeconds] }
+    }
+
+    @Test func clipsFinalGroupAndSkipsSpeechInWindowPadding() {
+        #expect(groups([span(5.46, 10.92), span(10.92, 16.38)]) == [[5.46, 9]])
+        #expect(groups([span(9, 10)]) == [])
     }
 
     @Test func joinsCloseSpansUpToTheMaximumDuration() {
@@ -22,7 +27,7 @@ struct SpeechGrouperTests {
     }
 
     @Test func leavesLongSpansAloneAndNumbersGroups() {
-        let result = SpeechGrouper.groups([span(0, 4), span(4.1, 5)], settings: .chunks)
+        let result = SpeechGrouper.groups([span(0, 4), span(4.1, 5)], duration: AudioTime(seconds: 5), settings: .chunks)
         #expect(result.map(\.index) == [0, 1])
         #expect(result.map(\.startSeconds) == [0, 4.1])
     }
