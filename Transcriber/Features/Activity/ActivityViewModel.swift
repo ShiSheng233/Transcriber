@@ -88,10 +88,6 @@ final class ActivityViewModel {
         return "\(dateFormatter.string(from: entry.date)) \(marker) \(indent)\(entry.message)"
     }
 
-    var logText: String {
-        visibleEntries.map(line(for:)).joined(separator: "\n")
-    }
-
     func setShowsDetails(_ showsDetails: Bool) {
         self.showsDetails = showsDetails
     }
