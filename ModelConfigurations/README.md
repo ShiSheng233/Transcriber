@@ -16,21 +16,33 @@ Models/
 `make whisper-models mlx-models` copies `<id>.json` here to `Models/<id>/model.json`.
 The app lists every folder with a `model.json`; nothing about a model is built in.
 
-`make qwen-asr-models` installs Qwen3-ASR 1.7B JA Anime Galgame with its
-original BF16 weights (about 4.08 GB). `files.qwen3_asr` points to the local
-directory containing `config.json`, `model.safetensors`, `tokenizer.json`,
-and `tokenizer_config.json`. Models with this field use Qwen3-ASR on MLX
-automatically. Each VAD group supplies the timing for one subtitle.
-`language` requests the language of the Qwen transcript, and
-`decoding.max_new_tokens` sets the generation limit per group (default 128).
-The shared VAD comes from `make vad-model`.
+Qwen3-ASR and Cohere Transcribe 2 run on MLX automatically. Each uses a
+directory containing `config.json`, `model.safetensors`, `tokenizer.json`
+and `tokenizer_config.json`. Each VAD group supplies the timing for one
+subtitle. Run `make vad-model` to install the shared ONNX file, including
+when upgrading a models folder that contains only the old compiled detector.
+
+- `make qwen-asr-models` installs Qwen3-ASR 1.7B JA Anime Galgame with its
+  original BF16 weights (about 4.08 GB). `files.qwen3_asr` points to its
+  directory. `language` requests the language of the transcript and
+  `decoding.max_new_tokens` sets the generation limit per group (default 128).
+- `make cohere-transcribe-models` installs [Cohere Transcribe 2.0 BF16](https://huggingface.co/mlx-community/cohere-transcribe-2.0-bf16)
+  (about 4.34 GB). `files.cohere_transcribe_2` points to `cohere-transcribe-2/`.
+  By default, `language` is `auto` and detection runs for each group. For
+  short clips, choose **Settings → Models → Cohere Transcribe 2 → Spoken language**.
+  Changes apply to new jobs. Model Default follows `language` in `model.json`,
+  which accepts `auto`, `ar`, `de`, `el`,
+  `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`, `vi` or `zh`.
+  `decoding.transcript_mode` defaults to `clean`. Set it to `verbatim` to
+  retain fillers and repetitions. `decoding.max_new_tokens` defaults to 1024
+  per group. The supplied configuration groups up to six seconds of speech.
 
 All models require `id`, `name`, `language` and `llm_mode`. `llm_mode` is
 `polish` to polish the transcript or `translate` to translate it into the
 user's target language. For Whisper, `language` is the spoken language code
 and `task` is the required `translate` or `transcribe` prompt token.
 ChickenRice uses `ja` and `translate` for Japanese audio and directly outputs
-Chinese. Qwen3-ASR transcribes audio and needs only `language` for its prompt.
+Chinese. Qwen3-ASR and Cohere transcribe speech without a `task` token.
 Optional keys include `summary`, `source`, `license`, `files` and the sections
 below. Shared pipeline and Whisper decoding defaults come from `ChickenRiceDefaults`.
 

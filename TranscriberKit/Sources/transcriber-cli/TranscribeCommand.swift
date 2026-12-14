@@ -206,7 +206,7 @@ struct TranscribeCommand: AsyncParsableCommand {
     private func refineWithLLM(
         _ segments: [TimedText], recognitionModel: RecognitionModel, model: String
     ) async throws -> (lines: [TimedText], originals: [String?]) {
-        let job: SubtitleRefiner.Job = recognitionModel.llmMode == .polish ? .polishChinese : .translate(targetLanguage: llmTargetLanguage)
+        let job = SubtitleRefiner.Job.forModel(recognitionModel, targetLanguage: llmTargetLanguage)
         return try await refineWithLLM(segments, job: job, model: model, removesHallucinations: llmRemoveHallucinations)
     }
 
@@ -234,7 +234,7 @@ struct TranscribeCommand: AsyncParsableCommand {
         }
         print("  LLM (\(model)) finished in \(ContinuousClock.now - start)")
         let kept = segments.indices.filter { !result.droppedLines.contains($0) }
-        let writesOriginals: Bool = if case .translate = job { llmBilingual } else { false }
+        let writesOriginals: Bool = if case .polishChinese = job { false } else { llmBilingual }
         let originals = writesOriginals ? kept.map { result.correctedSources[$0] ?? segments[$0].text } : []
         return (kept.map { result.segments[$0] }, originals)
     }

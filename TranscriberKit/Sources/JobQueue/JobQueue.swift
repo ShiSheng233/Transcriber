@@ -274,11 +274,7 @@ public actor JobQueue {
         guard let job = jobs.first(where: { $0.id == jobID }), llm.isUsable else {
             throw JobQueueError.languageModelRequired
         }
-        let refinerJob: SubtitleRefiner.Job = switch job.model?.llmMode {
-        case .polish: .polishChinese
-        case .translate: .translate(targetLanguage: llm.settings.targetLanguage)
-        case nil: .translateSubtitles(targetLanguage: llm.settings.targetLanguage)
-        }
+        let refinerJob = SubtitleRefiner.Job.forModel(job.model, targetLanguage: llm.settings.targetLanguage)
         var originalByTimes: [TimeRange: String] = [:]
         for line in job.linesBeforeLanguageModel where originalByTimes[TimeRange(line)] == nil {
             originalByTimes[TimeRange(line)] = line.text
@@ -336,7 +332,8 @@ public actor JobQueue {
     /// Japanese that the language model step translates. Chinese output
     /// is polished as a whole instead.
     public static func canProofread(_ job: Job) -> Bool {
-        job.model?.llmMode == .translate && job.status.isFinished
+        guard let model = job.model, model.llmMode == .translate, job.status.isFinished else { return false }
+        return model.cohereTranscribe2.map { $0.languageCode == "ja" } ?? true
     }
 
     /// Sends chosen lines to the language model only to fix what the speech
@@ -799,9 +796,7 @@ public actor JobQueue {
         guard let llm else {
             return segments
         }
-        let refinerJob: SubtitleRefiner.Job = model.llmMode == .polish
-            ? .polishChinese
-            : .translate(targetLanguage: llm.settings.targetLanguage)
+        let refinerJob = SubtitleRefiner.Job.forModel(model, targetLanguage: llm.settings.targetLanguage)
         do {
             return try await refine(segments, jobID: job.id, as: refinerJob, removesHallucinations: llm.settings.removesHallucinations, with: llm)
         } catch is CancellationError {

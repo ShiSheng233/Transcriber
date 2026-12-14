@@ -3,6 +3,9 @@ import AppKit
 final class ModelsSettingsViewController: SettingsPaneViewController {
     private let folderPath = SettingsForm.pathView()
     private let statusStack = NSStackView()
+    private lazy var cohereLanguage = SettingsForm.popUp(
+        SettingsViewModel.cohereLanguages.map(\.title), target: self, action: #selector(cohereLanguageChanged(_:))
+    )
 
     override func makeForm() -> NSView {
         let chooseButton = NSButton(title: String(localized: "Change…"), target: self, action: #selector(chooseFolder(_:)))
@@ -17,12 +20,17 @@ final class ModelsSettingsViewController: SettingsPaneViewController {
             SettingsForm.section(String(localized: "Models Folder"), rows: [
                 SettingsForm.row(control: folderControls),
             ], footer: String(localized: "One folder per model, each with a model.json, plus vad/.")),
+            SettingsForm.section(String(localized: "Cohere Transcribe 2"), rows: [
+                SettingsForm.row(String(localized: "Spoken language"), control: cohereLanguage),
+            ], footer: String(localized: "Model Default uses the language in model.json, which is Automatic for the supplied model. Changes apply when you add files or switch a job to Cohere.")),
             SettingsForm.section(String(localized: "Installed Models"), rows: [statusStack]),
         ])
     }
 
     override func render() {
         folderPath.url = viewModel.settings.modelsDirectory
+        let selected = viewModel.settings.cohereLanguage
+        cohereLanguage.selectItem(at: SettingsViewModel.cohereLanguages.firstIndex { $0.choice == selected } ?? 0)
         statusStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let statuses = viewModel.hasNoModels
             ? [SettingsViewModel.ModelStatus(title: String(localized: "No models"), detail: String(localized: "This folder has no model.json files"), isReady: false)] + viewModel.modelStatuses
@@ -46,6 +54,12 @@ final class ModelsSettingsViewController: SettingsPaneViewController {
         imageView.contentTintColor = isPresent ? .systemGreen : .systemRed
         imageView.toolTip = description
         return imageView
+    }
+
+    @objc private func cohereLanguageChanged(_ sender: NSPopUpButton) {
+        let languages = SettingsViewModel.cohereLanguages
+        guard languages.indices.contains(sender.indexOfSelectedItem) else { return }
+        viewModel.setCohereLanguage(languages[sender.indexOfSelectedItem].choice)
     }
 
     @objc private func chooseFolder(_ sender: Any?) {

@@ -34,6 +34,16 @@ public struct SubtitleRefiner: Sendable {
         /// nothing else; for chosen lines (a full run proofreads within the
         /// translation, see `correctsSources`).
         case proofreadJapanese
+
+        /// Only explicitly Japanese transcripts should get the Japanese ASR prompt.
+        public static func forModel(_ model: RecognitionModel?, targetLanguage: String) -> Job {
+            guard let model else { return .translateSubtitles(targetLanguage: targetLanguage) }
+            if model.llmMode == .polish { return .polishChinese }
+            if let cohere = model.cohereTranscribe2, cohere.languageCode != "ja" {
+                return .translateSubtitles(targetLanguage: targetLanguage)
+            }
+            return .translate(targetLanguage: targetLanguage)
+        }
     }
 
     public struct Configuration: Sendable {

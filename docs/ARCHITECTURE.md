@@ -401,7 +401,7 @@ chunk 之间相互独立，并行处理不影响结果；温度回退的随机�
 
 ### Phase 2：AppKit 应用
 
-JobQueue、JobDetail 预览、Settings（含后端选择、Core ML 编码器开关）、ModelLibrary（下载与导入）、拖放、通知、Sparkle。
+JobQueue、JobDetail 预览、Settings（含后端和 Cohere 语言选择）、ModelLibrary（下载与导入）、拖放、通知、Sparkle。
 
 ### Phase 2：AppKit 应用（主体完成）
 
