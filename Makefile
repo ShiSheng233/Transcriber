@@ -343,6 +343,25 @@ $(QWEN_ASR_DIRECTORY)/model.json: $(MODEL_CONFIGURATIONS)/$(QWEN_ASR_MODEL).json
 
 qwen-asr-models: $(QWEN_ASR_DIRECTORY)/model.json
 
+# Cohere Transcribe 2 ----------------------------------------------------------
+COHERE_MODEL := cohere-transcribe-2.0-bf16
+COHERE_REPO := mlx-community/$(COHERE_MODEL)
+COHERE_REVISION := 238024eb52ebbcdda2d2aa90dc5c6bc8f178106b
+COHERE_SHA256 := 3aea0f0a85df41caa8b7d44f9d684fa350a1cf2c6aac21327c8976c26561c0b3
+COHERE_DIRECTORY := $(MODELS_DIR)/$(COHERE_MODEL)
+COHERE_FILES := $(addprefix $(COHERE_DIRECTORY)/cohere-transcribe-2/,config.json processor_config.json tokenizer_config.json tokenizer.json model.safetensors)
+
+$(COHERE_FILES): $(COHERE_DIRECTORY)/cohere-transcribe-2/%:
+	mkdir -p $(@D)
+	$(DOWNLOAD) -o $@.partial $(HUGGING_FACE)/$(COHERE_REPO)/resolve/$(COHERE_REVISION)/$*
+	$(if $(filter model.safetensors,$*),$(call verify_sha256,$(COHERE_SHA256),$@.partial),:)
+	mv $@.partial $@
+
+$(COHERE_DIRECTORY)/model.json: $(MODEL_CONFIGURATIONS)/$(COHERE_MODEL).json | $(COHERE_FILES)
+	cp $< $@
+
+cohere-transcribe-models: $(COHERE_DIRECTORY)/model.json
+
 # VAD model --------------------------------------------------------------------
 #
 # TransWithAI's ASMR VAD ships only as ONNX; convert_vad_to_coreml.py goes

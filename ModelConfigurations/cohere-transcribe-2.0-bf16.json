@@ -1,0 +1,25 @@
+{
+  "id": "cohere-transcribe-2.0-bf16",
+  "name": "Cohere Transcribe 2.0 BF16",
+  "summary": "Transcribes speech in 14 languages with automatic language detection (MLX)",
+  "source": "https://huggingface.co/mlx-community/cohere-transcribe-2.0-bf16",
+  "license": "Apache-2.0",
+  "language": "auto",
+  "llm_mode": "translate",
+  "files": { "cohere_transcribe_2": "cohere-transcribe-2" },
+  "decoding": { "transcript_mode": "clean", "max_new_tokens": 1024 },
+  "vad": {
+    "threshold": 0.30,
+    "max_speech_duration_s": 6.0,
+    "speech_pad_ms": 50,
+    "split_at_dip": true
+  },
+  "segmentation": {
+    "mode": "vad_groups",
+    "group_gap_ms": 250,
+    "group_max_ms": 6000,
+    "leading_silence_ms": 0
+  },
+  "merge": { "enabled": false },
+  "cleanup": { "drop_ellipsis_only": true }
+}

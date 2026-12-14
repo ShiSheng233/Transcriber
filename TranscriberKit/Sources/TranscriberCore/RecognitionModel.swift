@@ -42,12 +42,33 @@ public struct RecognitionModel: Hashable, Sendable, Identifiable {
         public let maximumGeneratedTokenCount: Int
 
         public var firstMissingFile: URL? {
-            for name in ["model.safetensors", "config.json", "tokenizer.json", "tokenizer_config.json"] {
-                let file = directory.appendingPathComponent(name)
-                if !FileManager.default.fileExists(atPath: file.path) { return file }
-            }
-            return nil
+            RecognitionModel.firstMissingMLXAudioFile(in: directory)
         }
+    }
+
+    public struct CohereTranscribe2: Hashable, Sendable {
+        public enum TranscriptMode: String, Hashable, Sendable, Decodable {
+            case clean
+            case verbatim
+        }
+
+        public let directory: URL
+        /// Spoken language, or "auto" for detection within each VAD group.
+        public internal(set) var languageCode: String
+        public let transcriptMode: TranscriptMode
+        public let maximumGeneratedTokenCount: Int
+
+        public var firstMissingFile: URL? {
+            RecognitionModel.firstMissingMLXAudioFile(in: directory)
+        }
+    }
+
+    private static func firstMissingMLXAudioFile(in directory: URL) -> URL? {
+        for name in ["model.safetensors", "config.json", "tokenizer.json", "tokenizer_config.json"] {
+            let file = directory.appendingPathComponent(name)
+            if !FileManager.default.fileExists(atPath: file.path) { return file }
+        }
+        return nil
     }
 
     public let id: String
