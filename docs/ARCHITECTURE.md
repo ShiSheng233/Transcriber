@@ -301,6 +301,8 @@ queued → loadingModel → decodingAudio → detectingSpeech → transcribing(p
 
 当前文件进入语音检测后，队列在后台用 FFmpeg 预解码下一份媒体。只保留一份预读结果，最多 30 分钟的 16 kHz 单声道 Float PCM（约 110 MiB）。音频超过预算、时长未知、文件被改动或预读出错时，轮到任务再走常规解码。停止队列会取消预读，波形和时间戳沿用常规管线。
 
+关闭主窗口会保留任务和未保存的编辑。点击 Dock 图标或选择 Window › Show Main Window 可重新打开，退出应用时才会提示保存并停止队列。活动窗口默认显示详细日志。
+
 **编辑器命令**：Retranscribe Selected Lines（⌥⌘R）重新识别选中行覆盖的时间段（前后各多解码 1 s 作上下文，保留中点落在该段内的新字幕并裁到段内），替换这些行；这个文件走过 LLM 且 LLM 开着时，新行再送去翻译。Retranslate Selected Lines（⇧⌘R）与 Proofread Selected Lines（⇧⌘P）见 §10 Phase 3。队列里右键 › Recognition Model 给等待中的文件换模型；已结束的文件变为 Transcribe Again With，换模型重新识别（有未保存的编辑时不可用）。
 
 选段重新转写只保留所选音频和两侧上下文。较靠后的片段优先用 FFmpeg 按音频时间戳定位，从片段前 2 s 开始让解码器和重采样器进入稳定状态。定位失败、附近有时间戳断点或使用 `joinFrames` 时从头顺序解码，读到片段结束即可。

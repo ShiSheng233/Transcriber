@@ -79,6 +79,7 @@ final class MainWindowController: NSWindowController {
         window.setFrameAutosaveName("MainWindow")
         window.center()
         super.init(window: window)
+        window.delegate = self
 
         let actionBar = detailViewController.editorView.actionBar
         actionBar.isCommandEnabled = { [weak self] action in self?.isCommandEnabled(action) ?? false }
@@ -183,15 +184,15 @@ final class MainWindowController: NSWindowController {
     // MARK: Actions (toolbar and menu)
 
     @objc func addFiles(_ sender: Any?) {
+        guard let window, window.attachedSheet == nil else {
+            return
+        }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = true
         let subtitleTypes = ["srt", "vtt"].compactMap { UTType(filenameExtension: $0) }
         panel.allowedContentTypes = [.audiovisualContent, .folder] + subtitleTypes
         panel.message = String(localized: "Choose audio or video files to transcribe, subtitle files (SRT, VTT) to translate, or folders.")
-        guard let window else {
-            return
-        }
         panel.beginSheetModal(for: window) { [queueViewModel] response in
             if response == .OK {
                 queueViewModel.addFiles(panel.urls)
@@ -226,6 +227,20 @@ final class MainWindowController: NSWindowController {
 
     @objc func toggleEditingTools(_ sender: Any?) {
         detailViewModel.toggleEditingTools()
+    }
+}
+
+extension MainWindowController: NSWindowDelegate {
+    func windowWillClose(_ notification: Notification) {
+        finishEditingTimeField()
+    }
+
+    /// Subtitle text is saved to the editor as it is typed, but timestamps
+    /// only reach the editor when the field editor resigns first responder.
+    func finishEditingTimeField() {
+        if let window, let text = window.firstResponder as? NSText, text.isFieldEditor {
+            window.makeFirstResponder(nil)
+        }
     }
 }
 

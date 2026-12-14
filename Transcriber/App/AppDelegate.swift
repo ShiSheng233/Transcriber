@@ -18,8 +18,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             queue: environment.jobQueue, settingsStore: environment.settingsStore, apiKeyStore: environment.apiKeyStore,
             library: environment.modelLibrary
         )
-        queueViewModel.addFiles(pendingOpenedURLs)
-        pendingOpenedURLs = []
         self.queueViewModel = queueViewModel
         let windowController = MainWindowController(
             queueViewModel: queueViewModel,
@@ -32,6 +30,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         windowController.showWindow(nil)
         mainWindowController = windowController
+        queueViewModel.addFiles(pendingOpenedURLs)
+        pendingOpenedURLs = []
         statusPresenter = AppStatusPresenter(viewModel: environment.activityViewModel)
 
         #if DEBUG
@@ -55,20 +55,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate()
     }
 
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        // Settings and Activity can still be visible after the main window closes.
+        showMainWindow(sender)
+        return false
+    }
+
+    @objc func showMainWindow(_ sender: Any?) {
+        guard let mainWindowController else { return }
+        NSApp.activate()
+        if let window = mainWindowController.window, window.isMiniaturized {
+            window.deminiaturize(sender)
+        }
+        mainWindowController.showWindow(sender)
+    }
+
+    @objc func showAddFiles(_ sender: Any?) {
+        showMainWindow(sender)
+        mainWindowController?.addFiles(sender)
+    }
+
     /// "Open With", files dropped on the Dock icon, `open -a Transcriber file`.
     func application(_ application: NSApplication, open urls: [URL]) {
         if let queueViewModel {
+            showMainWindow(application)
             queueViewModel.addFiles(urls)
         } else {
             pendingOpenedURLs += urls
         }
     }
 
-    /// Stops work and frees the model first: ggml aborts at exit if Metal
-    /// buffers are still allocated.
     /// Asks about unsaved subtitle edits, then stops work and frees the
     /// model: ggml aborts at exit if Metal buffers are still allocated.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        mainWindowController?.finishEditingTimeField()
         var savesFirst = false
         if let queueViewModel, !queueViewModel.unsavedJobIDs.isEmpty {
             switch askToSaveBeforeQuitting(count: queueViewModel.unsavedJobIDs.count) {
@@ -105,10 +129,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: String(localized: "Don't Save"))
         alert.addButton(withTitle: String(localized: "Cancel"))
         return alert.runModal()
-    }
-
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
     }
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
