@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import TranscriberCore
 
 /// Polishes or translates subtitle text with a language model.
@@ -37,7 +38,7 @@ public struct SubtitleRefiner: Sendable {
 
     public struct Configuration: Sendable {
         public var model: String
-        public var batchSize = 40
+        public var batchSize = 20
         public var contextLineCount = 8
         /// Scenes in flight at once.
         public var concurrentSceneCount = 4
@@ -89,10 +90,13 @@ public struct SubtitleRefiner: Sendable {
         public let firstFailure: String?
     }
 
-    /// A finished batch, so its lines can be shown before the rest are done.
+    /// Stream previews never advance the finished-batch counter. The final
+    /// event replaces the whole batch, including any rejected preview lines.
     public struct BatchProgress: Sendable {
         public let completed: Int
         public let total: Int
+        public let isPreview: Bool
+        public let batchIndices: [Int]
         /// New text by line index; empty for a batch that failed.
         public let lines: [Int: String]
         /// Lines marked as not speech.
@@ -104,7 +108,7 @@ public struct SubtitleRefiner: Sendable {
     ///     and keep their text); `nil` sends every line.
     ///   - reusesCachedReplies: false asks the model again even for lines it
     ///     answered before, e.g. when the user wants a new translation.
-    ///   - progress: called after every batch, in completion order.
+    ///   - progress: provisional lines followed by the validated batch result.
     public func refine(
         _ segments: [TimedText],
         job: Job,
@@ -113,7 +117,7 @@ public struct SubtitleRefiner: Sendable {
         reusesCachedReplies: Bool = true,
         progress: @escaping @Sendable (BatchProgress) -> Void = { _ in }
     ) async throws -> Result {
-        let selected = (lineIndices ?? Array(segments.indices)).filter(segments.indices.contains).sorted()
+        let selected = lineIndices.map { Set($0.filter(segments.indices.contains)).sorted() } ?? Array(segments.indices)
         let promptJob: SubtitlePrompt.Job = switch job {
         case .polishChinese: .polishChinese
         case .translate(let language): .translate(targetLanguage: language)
@@ -121,7 +125,7 @@ public struct SubtitleRefiner: Sendable {
         case .proofreadJapanese: .proofreadJapanese
         }
         let plan = RefinementPlan(
-            lineIndices: Array(Set(selected)).sorted(),
+            lineIndices: selected,
             of: segments,
             batchSize: configuration.batchSize,
             sceneGap: configuration.sceneGap,
@@ -204,7 +208,7 @@ public struct SubtitleRefiner: Sendable {
     }
 
     /// What every scene of one run shares, including the count of finished batches.
-    private actor SceneContext {
+    private final class SceneContext: Sendable {
         let segments: [TimedText]
         let system: ChatMessage
         let translationTarget: String?
@@ -212,7 +216,7 @@ public struct SubtitleRefiner: Sendable {
         let total: Int
         let reusesCachedReplies: Bool
         let progress: @Sendable (BatchProgress) -> Void
-        private var completed = 0
+        private let completed = Mutex(0)
 
         init(
             segments: [TimedText],
@@ -232,9 +236,11 @@ public struct SubtitleRefiner: Sendable {
             self.progress = progress
         }
 
-        func reportBatch(lines: [Int: String], dropped: Set<Int>) {
-            completed += 1
-            progress(BatchProgress(completed: completed, total: total, lines: lines, droppedLines: dropped))
+        func report(_ batch: [Int], lines: [Int: String], dropped: Set<Int> = [], preview: Bool = false) {
+            completed.withLock { count in
+                if !preview { count += 1 }
+                progress(BatchProgress(completed: count, total: total, isPreview: preview, batchIndices: batch, lines: lines, droppedLines: dropped))
+            }
         }
     }
 
@@ -294,12 +300,12 @@ public struct SubtitleRefiner: Sendable {
                     sceneSummary = summary
                 }
                 outcomes.append(BatchOutcome(result: .success(answer), wasCached: wasCached))
-                await context.reportBatch(lines: answer.lines, dropped: answer.dropped)
+                context.report(batch, lines: answer.lines, dropped: answer.dropped)
             } catch let error where Self.endsTheRun(error) {
                 throw error
             } catch {
                 outcomes.append(BatchOutcome(result: .failure(error), wasCached: false))
-                await context.reportBatch(lines: [:], dropped: [])
+                context.report(batch, lines: [:])
             }
         }
         return outcomes
@@ -329,7 +335,7 @@ public struct SubtitleRefiner: Sendable {
         func withoutOutputs(_ context: [SubtitlePrompt.ContextLine]) -> [SubtitlePrompt.ContextLine] {
             context.map { SubtitlePrompt.ContextLine(text: $0.text, start: $0.start, end: $0.end) }
         }
-        let cacheKey = LLMReplyCache.Key(
+        let cacheKey = try cache.map { _ in LLMReplyCache.Key(
             model: configuration.model,
             instructions: context.system.content,
             request: try SubtitlePrompt.userMessage(
@@ -338,22 +344,35 @@ public struct SubtitleRefiner: Sendable {
                 contextAfter: withoutOutputs(request.contextAfter),
                 sortsKeys: true
             )
-        )
-        if context.reusesCachedReplies, let data = cache?.reply(for: cacheKey),
-           let answer = resolve(data, originals: originals, context: context), answer.count == originals.count {
-            return (answer, true)
+        ) }
+        if context.reusesCachedReplies, let cacheKey, let data = cache?.reply(for: cacheKey),
+           let reply = try? JSONDecoder().decode(SubtitlePrompt.Reply.self, from: data) {
+            let answer = resolve(reply, originals: originals, context: context)
+            if answer.count == originals.count { return (answer, true) }
         }
 
-        let user = ChatMessage(role: .user, content: try SubtitlePrompt.userMessage(
-            lines: request.lines,
-            contextBefore: request.contextBefore,
-            contextAfter: request.contextAfter,
-            sceneSoFar: request.sceneSoFar,
-            earlierBatches: request.earlierBatches
-        ))
+        var pending = request.lines
         var best = BatchAnswer()
-        for _ in 0..<2 {
+        let batch = request.lines.map(\.id)
+        for attempt in 0..<2 {
+            try Task.checkCancellation()
+            // Don't pay to generate good lines twice. Include their translations
+            // as context for a repair, preserving the original ids and timing.
+            let accepted = request.lines.compactMap { line -> SubtitlePrompt.ContextLine? in
+                guard let output = best.lines[line.id] else { return nil }
+                return .init(text: line.text, start: line.start, end: line.end, output: output)
+            }
+            let before = accepted.filter { $0.start < (pending.first?.start ?? .zero) }
+            let after = accepted.filter { $0.start >= (pending.first?.start ?? .zero) }
+            let user = ChatMessage(role: .user, content: try SubtitlePrompt.userMessage(
+                lines: pending,
+                contextBefore: Array((request.contextBefore + before).suffix(configuration.contextLineCount)),
+                contextAfter: Array((after + request.contextAfter).prefix(configuration.contextLineCount)),
+                sceneSoFar: request.sceneSoFar, earlierBatches: request.earlierBatches
+            ))
             let data: Data
+            var stream = SubtitleStream()
+            var preview = BatchAnswer()
             do {
                 data = try await client.completeJSON(
                     model: configuration.model,
@@ -361,45 +380,70 @@ public struct SubtitleRefiner: Sendable {
                     schemaName: SubtitlePrompt.schemaName,
                     schema: SubtitlePrompt.schema(correctsSources: context.correctsSources, marksHallucinations: configuration.marksHallucinations),
                     temperature: configuration.temperature
-                )
+                ) { delta in
+                    guard let delta else {
+                        stream = SubtitleStream()
+                        preview = BatchAnswer()
+                        return
+                    }
+                    var updates: [Int: String] = [:]
+                    stream.append(delta) { line in
+                        guard best.lines[line.id] == nil, !best.dropped.contains(line.id), preview.lines[line.id] == nil else { return }
+                        accept(line, into: &preview, originals: originals, context: context)
+                        if let text = preview.lines[line.id] { updates[line.id] = text }
+                    }
+                    if !updates.isEmpty { context.report(batch, lines: updates, preview: true) }
+                }
             } catch where best.count > 0 && !Self.endsTheRun(error) {
                 break  // Keep the usable answers from the first attempt.
             }
-            guard let answer = resolve(data, originals: originals, context: context) else { continue }
-            if answer.count == originals.count {
-                cache?.store(data, for: cacheKey)
-                return (answer, false)
+            guard let reply = try? JSONDecoder().decode(SubtitlePrompt.Reply.self, from: data) else { continue }
+            if best.count == 0 {
+                best = resolve(reply, originals: originals, context: context)
+            } else {
+                for line in reply.lines { accept(line, into: &best, originals: originals, context: context) }
             }
-            if answer.count > best.count {
-                best = answer
+            if best.count == originals.count {
+                if let cacheKey, let cache {
+                    if attempt == 0 {
+                        cache.store(data, for: cacheKey)
+                    } else {
+                        let lines = batch.map { id in
+                            SubtitlePrompt.Reply.Line(id: id, text: best.lines[id] ?? "", source: best.sources[id], drop: best.dropped.contains(id))
+                        }
+                        let merged = SubtitlePrompt.Reply(lines: lines, batchSummary: best.batchSummary, sceneSummary: best.sceneSummary)
+                        cache.store(try JSONEncoder().encode(merged), for: cacheKey)
+                    }
+                }
+                break
             }
+            pending.removeAll { best.lines[$0.id] != nil || best.dropped.contains($0.id) }
         }
         return (best, false)
     }
 
-    private func resolve(_ data: Data, originals: [Int: String], context: SceneContext) -> BatchAnswer? {
-        guard let reply = try? JSONDecoder().decode(SubtitlePrompt.Reply.self, from: data) else { return nil }
+    private func resolve(_ reply: SubtitlePrompt.Reply, originals: [Int: String], context: SceneContext) -> BatchAnswer {
         var answer = BatchAnswer(batchSummary: reply.batchSummary, sceneSummary: reply.sceneSummary)
-        for line in reply.lines {
-            let id = line.id
-            guard let original = originals[id], answer.lines[id] == nil, !answer.dropped.contains(id) else { continue }
-            if configuration.marksHallucinations, line.drop == true {
-                answer.dropped.insert(id)
-                continue
-            }
-            let source = context.correctsSources ? line.source.map { SubtitlePrompt.removingAddedTime(from: $0, original: original) } : nil
-            let cleaned = SubtitlePrompt.removingAddedTime(from: line.text, original: original)
-            if let target = context.translationTarget {
-                guard let translation = SubtitlePrompt.translationText(cleaned, original: original, correctedSource: source, target: target) else { continue }
-                answer.lines[id] = translation
-            } else {
-                guard !cleaned.pythonStripped.isEmpty else { continue }
-                answer.lines[id] = cleaned
-            }
-            if let source, !source.pythonStripped.isEmpty {
-                answer.sources[id] = source
-            }
-        }
+        for line in reply.lines { accept(line, into: &answer, originals: originals, context: context) }
         return answer
+    }
+
+    private func accept(_ line: SubtitlePrompt.Reply.Line, into answer: inout BatchAnswer, originals: [Int: String], context: SceneContext) {
+        let id = line.id
+        guard let original = originals[id], answer.lines[id] == nil, !answer.dropped.contains(id) else { return }
+        if configuration.marksHallucinations, line.drop == true {
+            answer.dropped.insert(id)
+            return
+        }
+        let source = context.correctsSources ? line.source.map { SubtitlePrompt.removingAddedTime(from: $0, original: original) } : nil
+        let cleaned = SubtitlePrompt.removingAddedTime(from: line.text, original: original)
+        if let target = context.translationTarget {
+            guard let translation = SubtitlePrompt.translationText(cleaned, original: original, correctedSource: source, target: target) else { return }
+            answer.lines[id] = translation
+        } else {
+            guard !cleaned.pythonStripped.isEmpty else { return }
+            answer.lines[id] = cleaned
+        }
+        if let source, !source.pythonStripped.isEmpty { answer.sources[id] = source }
     }
 }

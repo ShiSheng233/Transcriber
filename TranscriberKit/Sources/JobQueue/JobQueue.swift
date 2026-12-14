@@ -952,11 +952,13 @@ public actor JobQueue {
         let result = try await withOrderedProgress { (queue, batch: SubtitleRefiner.BatchProgress) in
             queue.update(jobID) { job in
                 job.status = .refining(completedBatches: batch.completed, totalBatches: batch.total)
-                for (index, text) in batch.lines where job.segments.indices.contains(index) {
-                    job.segments[index].text = text
+                if batch.isPreview {
+                    for (index, text) in batch.lines { job.segments[index].text = text }
+                } else {
+                    for index in batch.batchIndices { job.segments[index].text = batch.lines[index] ?? segments[index].text }
                 }
             }
-            queue.log(.detail, jobID, "LLM batch \(batch.completed)/\(batch.total) done")
+            if !batch.isPreview { queue.log(.detail, jobID, "LLM batch \(batch.completed)/\(batch.total) done") }
         } work: { report in
             try await refiner.refine(segments, job: refinerJob, glossary: llm.settings.glossaryEntries, progress: report)
         }

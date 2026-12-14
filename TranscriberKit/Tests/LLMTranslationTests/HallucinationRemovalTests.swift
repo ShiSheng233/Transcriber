@@ -18,7 +18,7 @@ private final class DroppingModel: StructuredChatCompleting {
         requests.withLock { $0 }
     }
 
-    func completeJSON(model: String, messages: [ChatMessage], schemaName: String, schema: [String: any Sendable], temperature: Double) async throws -> Data {
+    func completeJSON(model: String, messages: [ChatMessage], schemaName: String, schema: [String: any Sendable], temperature: Double, onDelta: (String?) -> Void) async throws -> Data {
         requests.withLock { $0.append((messages, schema)) }
         let payload = try JSONSerialization.jsonObject(with: Data(messages[1].content.utf8)) as? [String: Any]
         let lines = payload?["lines"] as? [[String: Any]] ?? []

@@ -11,7 +11,7 @@ struct StubChat: StructuredChatCompleting {
     let fails: Bool
     var translate: @Sendable (String) -> String = { "EN: \($0)" }
 
-    func completeJSON(model: String, messages: [ChatMessage], schemaName: String, schema: [String: any Sendable], temperature: Double) async throws -> Data {
+    func completeJSON(model: String, messages: [ChatMessage], schemaName: String, schema: [String: any Sendable], temperature: Double, onDelta: (String?) -> Void) async throws -> Data {
         if fails {
             throw LLMServiceError.insufficientCredits
         }
@@ -570,12 +570,12 @@ final class HeldChat: StructuredChatCompleting {
         isReleased.withLock { $0 = true }
     }
 
-    func completeJSON(model: String, messages: [ChatMessage], schemaName: String, schema: [String: any Sendable], temperature: Double) async throws -> Data {
+    func completeJSON(model: String, messages: [ChatMessage], schemaName: String, schema: [String: any Sendable], temperature: Double, onDelta: (String?) -> Void) async throws -> Data {
         while !isReleased.withLock({ $0 }) {
             try await Task.sleep(for: .milliseconds(20))
         }
         return try await StubChat(fails: false).completeJSON(
-            model: model, messages: messages, schemaName: schemaName, schema: schema, temperature: temperature
+            model: model, messages: messages, schemaName: schemaName, schema: schema, temperature: temperature, onDelta: onDelta
         )
     }
 }

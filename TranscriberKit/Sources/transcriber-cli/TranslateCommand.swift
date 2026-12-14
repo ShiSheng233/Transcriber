@@ -30,7 +30,7 @@ struct TranslateCommand: AsyncParsableCommand {
             let original = try SubtitleParser.parse(fileAt: url)
             print("\(url.lastPathComponent): \(original.count) subtitles")
             let result = try await refiner.refine(original, job: .translateSubtitles(targetLanguage: language)) { batch in
-                print("  batch \(batch.completed)/\(batch.total)")
+                if !batch.isPreview { print("  batch \(batch.completed)/\(batch.total)") }
             }
             let unanswered = original.count - result.answeredLines.count - result.droppedLines.count
             if unanswered > 0 {

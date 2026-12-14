@@ -299,8 +299,8 @@ enum SubtitlePrompt {
     }
 
     /// What the model returns.
-    struct Reply: Decodable, Sendable {
-        struct Line: Decodable, Sendable {
+    struct Reply: Codable, Sendable {
+        struct Line: Codable, Sendable {
             let id: Int
             let text: String
             /// The corrected original; only asked for when a translation also proofreads.

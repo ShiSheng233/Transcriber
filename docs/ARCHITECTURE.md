@@ -15,7 +15,7 @@ macOS 原生字幕生成工具。把 [Faster-Whisper-TransWithAI-ChickenRice](ht
 | 模型 | **App 不内置模型**。我们自己转换（ggml、MLX、Core ML）并单独分发；App 下载到用户指定的模型目录。现阶段不公开，转换产物放在本仓库的 `Models/`（已 gitignore） |
 | 目标硬件 | 高端 Mac 优先，**模型保持训练时的原精度：海南鸡 bf16、whisper-ja f16，默认不量化**；量化目标保留在 Makefile 中但不构建。whisper.cpp **默认关闭 flash attention**（见 §9 实测）。开发与性能基线机：**M5 Max / 64GB** |
 | 移植策略 | 默认行为与原项目一致，可选改进项单独开关；用对拍集量化验证（见 §9） |
-| LLM | OpenRouter，两种模式：A 润色海南鸡中文输出 / B 日文转写 → 翻译到任意语言 |
+| LLM | OpenAI 兼容 API，支持润色海南鸡中文输出和翻译字幕 |
 | 首版范围 | 批处理队列 + 进度 + 视频/音频与字幕对照预览 + 导出 |
 
 > Xcode 工程已改为 AppKit、macOS 15、无沙盒（Phase 0 第 1 步）。
@@ -120,7 +120,7 @@ final class JobQueueViewController: NSViewController {
 | `WhisperMLX` | 实现 `WhisperBackend` | mlx-swift 上的 Whisper 模型，原生 batch 维度：多个 chunk、best_of 的多条假设一次前向 | — |
 | `TranscriptionPipeline` | `TranscriptionPipeline` | 编排：解码 → 外层 VAD → 智能切块 → 内层 VAD 拼接 → 识别 → 时间映射 → 后处理；用 `AsyncThrowingStream<PipelineEvent>` 报告进度 | `infer.py` |
 | `SubtitlePostProcessing` | 纯函数集合 | `SegmentTimeline`、`SegmentMerger` | `enforce_segment_timeline`, `merge_segments` |
-| `LLMTranslation` | `SubtitleTranslator` | OpenRouter 客户端；模式 A 润色、模式 B 翻译；JSON Schema 保证按 `id` 一一返回；滑动窗口携带上下文；术语表 | 新增 |
+| `LLMTranslation` | `SubtitleRefiner` | 按场景并发润色、翻译，携带上下文和术语表，逐行预览，按 `id` 校验结果 | 新增 |
 | `SubtitleExport` | `SubtitleRenderer` | SRT / VTT（修正为 `WEBVTT` 头）/ LRC / ASS / TXT | `SubWriter` |
 | `ModelStore` | `ModelStore` | 模型目录管理：下载（断点续传、校验 SHA-256）、导入、删除、编译 Core ML | `download_models.py` |
 | `JobQueue` | `JobQueue`（actor） | 调度 Job，支持取消与重试，向外发布状态快照 | 批处理循环 |
@@ -422,9 +422,9 @@ JobQueue、JobDetail 预览、Settings（含后端选择、Core ML 编码器开�
 
 - **模式由模型配置的 `llm_mode` 决定**：polish（海南鸡中文）→ 润色；translate（whisper-ja / anime-whisper 日文）→ 翻译到目标语言（默认简体中文），可选双语（译文在上、原文在下）。
 - **双语字幕在导出时合成**：任务里的字幕只存译文，原文存在 `linesBeforeLanguageModel`（打开校对时是改正后的日文），`Job.writesOriginalLines` 记录这次翻译是否要双语。写文件（完成时和编辑后保存）时按时间找回每行原文（`SubtitleSources`），由 `SubtitleRenderer.render(_:as:originals:)` 按格式排版：SRT/VTT/TXT 是同一条里的第二行；ASS 用较小的灰色 `Original` 样式（`\N{\rOriginal}`）；LRC 用同一时间戳再写一行（歌词播放器会一起显示，原文里的换行变成空格）。没有原文或原文与译文相同的行不重复。这样编辑器不会把原文当成译文的一部分，改时间、拆分合并后原文也能跟上。polish 模式不出双语。CLI：`transcribe --llm-bilingual`、`translate --bilingual`。
-- **任意 OpenAI 兼容 API**（OpenRouter、OpenAI、DeepSeek、Ollama、LM Studio 或自定义 Base URL；本地服务不需要 key，key 按服务分别存 Keychain）。结构化输出逐级降级：`json_schema` → `json_object` + 提示词里的 schema → 只有提示词，成功的模式会被记住。评估过 MacPaw/OpenAI：它丢失 HTTP 状态码（无法按 429/5xx 重试、按 401/402 提示），`.relaxed` 解析可能把错误响应当成空的成功响应，也不能附带 OpenRouter 的 `provider` 参数，所以继续用自己的 URLSession 客户端（只用到 `/chat/completions` 和 `/models`）。
+- **OpenAI 兼容 API**。MacPaw/OpenAI 构建聊天请求，OpenAI 端点使用 SDK 流式客户端和模型列表。其他端点使用 URLSession 兼容简化的 SSE、普通 JSON、HTTP 状态码和 OpenRouter 参数。服务拒绝结构化输出时依次尝试 `json_schema`、`json_object` 和纯提示词，记住成功的模式。各服务的 key 分别存入 Keychain。
 - **OpenRouter 专属**：`response_format` 严格 JSON Schema（`{lines: [{id, text}]}`）+ `provider.require_parameters`；模型列表实时拉取（只列支持 structured output 的模型，排除 `:batch`），不在代码里写死模型名；429/5xx 退避重试，401/402 给出明确提示。API key 存 Keychain。
-- **逐行对齐**：每批 40 行，前后各带 8 行上下文。按 id 校验能写回的行，缺行、空文或中译直接照抄带假名的日文时再请求一次。仍缺的行保留原有文本并报告行数。译文里重复的整行原文会从首尾剥离，转义的换行会还原，双语排版由导出器处理。
+- **逐行对齐**。每批 20 行，前后各带 8 行上下文，翻译最多同时处理 4 个场景。流式回复中每个完整的字幕对象通过校验后即可预览。整批结束再更新完成数，仅重试缺失、空白或照抄带假名日文的未译行。最终结果覆盖预览，仍缺的行保留原文。
 - **上下文带已写好的结果**：同一场景里批次按顺序发，上下文行除了原文还带 `output`（这一遍里模型已经为它写的校对、润色或译文），后面的批次与前面保持一致。不同场景并行，彼此看不到对方的结果。
 - **时间只读**：每行和每条上下文带 `start`/`end`（`分:秒.十分之一`），让模型看得出停顿、语速和位置（判断空白处编出来的话尤其需要）。回复格式里没有时间字段（严格模式下多写字段会被拒，宽松模式下被忽略），代码只替换每行的文本；模型若把时间写进文本开头而原文没有，会被去掉。所以 LLM 永远不会改动时间轴。
 - **缓存键**：模型 + 系统提示 + 本批的行与上下文（文本和时间）。不含滚动摘要和上下文的 `output`——它们取决于前面批次的回复，放进键里重跑就永远命中不了。时间在键里：改过时间的行（以及把它当上下文的批次）会重新请求。

@@ -232,7 +232,7 @@ struct TranscribeCommand: AsyncParsableCommand {
         let refiner = SubtitleRefiner(client: try llmEndpoint.makeClient(), configuration: configuration)
         let start = ContinuousClock.now
         let result = try await refiner.refine(segments, job: job) { batch in
-            print("  LLM batch \(batch.completed)/\(batch.total)")
+            if !batch.isPreview { print("  LLM batch \(batch.completed)/\(batch.total)") }
         }
         let unanswered = segments.count - result.answeredLines.count - result.droppedLines.count
         if unanswered > 0 {

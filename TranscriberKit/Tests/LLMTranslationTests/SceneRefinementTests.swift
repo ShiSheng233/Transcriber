@@ -13,7 +13,7 @@ final class SummarizingModel: StructuredChatCompleting {
         requests.withLock { $0 }.compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
     }
 
-    func completeJSON(model: String, messages: [ChatMessage], schemaName: String, schema: [String: any Sendable], temperature: Double) async throws -> Data {
+    func completeJSON(model: String, messages: [ChatMessage], schemaName: String, schema: [String: any Sendable], temperature: Double, onDelta: (String?) -> Void) async throws -> Data {
         let payload = try JSONSerialization.jsonObject(with: Data(messages[1].content.utf8)) as? [String: Any] ?? [:]
         requests.withLock { $0.append(messages[1].content) }
         let ids = (payload["lines"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? Int }

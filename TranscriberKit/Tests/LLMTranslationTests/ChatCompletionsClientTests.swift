@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import Testing
+import TranscriberCore
 @testable import LLMTranslation
 
 /// Serves canned HTTP responses in order and records requests.
@@ -103,6 +104,35 @@ struct ChatCompletionsClientTests {
         #expect(String(decoding: try await complete(client), as: UTF8.self) == #"{"lines":[]}"#)
         let body = try #require(try requestBodies().first)
         #expect(body["stream"] as? Bool == true)
+    }
+
+    @Test func previewsCompleteLinesAcrossFragmentsAndReplacesInterruptedResults() async throws {
+        func event(_ text: String) throws -> String {
+            let data = try JSONSerialization.data(withJSONObject: ["choices": [["delta": ["content": text]]]])
+            return "data: \(String(decoding: data, as: UTF8.self))\n\n"
+        }
+        let interrupted = try event(#"{"lines":[{"id":0,"text":"暂定"},"#)
+            + #"data: {"error":{"message":"overloaded","code":503}}"# + "\n\n"
+        let stream = try event(#"{"lines":[{"id":0,"text":"你}\"#)
+            + event(#""好"},{"id":1,"text":"再见"#)
+            + event(#""}]}"#) + "data: [DONE]\n\n"
+        let client = client([
+            .init(status: 200, body: interrupted, contentType: "text/event-stream"),
+            .init(status: 200, body: stream, contentType: "text/event-stream"),
+        ])
+        let progress = Mutex<[SubtitleRefiner.BatchProgress]>([])
+        let segments = ["Hi", "Bye"].enumerated().map { i, text in
+            TimedText(start: AudioTime(seconds: Double(i)), end: AudioTime(seconds: Double(i + 1)), text: text)
+        }
+        let result = try await SubtitleRefiner(client: client, configuration: .init(model: "test/model"))
+            .refine(segments, job: .translateSubtitles(targetLanguage: "Chinese")) { batch in
+                progress.withLock { $0.append(batch) }
+            }
+        let events = progress.withLock { $0 }
+        #expect(events.filter(\.isPreview).map(\.lines) == [[0: "暂定"], [0: "你}\"好"], [1: "再见"]])
+        #expect(events.map(\.completed) == [0, 0, 0, 1])
+        #expect(events.last?.lines == result.answeredLines)
+        #expect(result.segments.map(\.text) == ["你}\"好", "再见"])
     }
 
     @Test func reportsAnErrorSentInsideTheStream() async throws {

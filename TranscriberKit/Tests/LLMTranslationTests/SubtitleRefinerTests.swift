@@ -17,7 +17,7 @@ final class StubModel: StructuredChatCompleting {
         requests.withLock { $0 }
     }
 
-    func completeJSON(model: String, messages: [ChatMessage], schemaName: String, schema: [String: any Sendable], temperature: Double) async throws -> Data {
+    func completeJSON(model: String, messages: [ChatMessage], schemaName: String, schema: [String: any Sendable], temperature: Double, onDelta: (String?) -> Void) async throws -> Data {
         let attempt = requests.withLock { requests in
             requests.append(messages)
             return requests.count
@@ -75,7 +75,11 @@ struct SubtitleRefinerTests {
         }
         let refined = try await SubtitleRefiner(client: model, configuration: Self.configuration(batchSize: 10))
             .refine(Self.segments(3), job: .polishChinese).segments
-        #expect(refined.map(\.text) == ["complete", "complete", "complete"])
+        #expect(refined.map(\.text) == ["partial", "partial", "complete"])
+        let retry = try #require(model.recordedRequests.last?.last?.content)
+        let payload = try JSONSerialization.jsonObject(with: Data(retry.utf8)) as? [String: Any]
+        #expect((payload?["lines"] as? [[String: Any]])?.compactMap { $0["id"] as? Int } == [2])
+        #expect((payload?["context_before"] as? [[String: Any]])?.compactMap { $0["output"] as? String } == ["partial", "partial"])
         #expect(model.recordedRequests.count == 2)
     }
 
@@ -143,7 +147,7 @@ final class FailingModel: StructuredChatCompleting {
         self.error = error
     }
 
-    func completeJSON(model: String, messages: [ChatMessage], schemaName: String, schema: [String: any Sendable], temperature: Double) async throws -> Data {
+    func completeJSON(model: String, messages: [ChatMessage], schemaName: String, schema: [String: any Sendable], temperature: Double, onDelta: (String?) -> Void) async throws -> Data {
         let payload = try JSONSerialization.jsonObject(with: Data(messages[1].content.utf8)) as? [String: Any]
         let lines = payload?["lines"] as? [[String: Any]] ?? []
         if let first = lines.first?["id"] as? Int, failingFirstIDs.contains(first) {
