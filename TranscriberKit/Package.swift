@@ -23,8 +23,11 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser", from: "1.5.0"),
+        .package(url: "https://github.com/MacPaw/OpenAI.git", exact: "0.6.1"),
         .package(url: "https://github.com/ml-explore/mlx-swift", exact: "0.33.0"),
-        .package(url: "https://github.com/Neywa-Labs/mlx-audio-swift", exact: "0.1.8"),
+        .package(url: "https://github.com/Neywa-Labs/mlx-audio-swift", exact: "0.2.2"),
+        // Microsoft 1.24.2 with mirrored artifact URLs and the original checksums.
+        .package(url: "https://github.com/watchwrist/onnxruntime-swift-package-manager", revision: "a1d9b760c6dd37bbda2a816a5dbb180564037013"),
     ],
     targets: [
         .target(name: "TranscriberCore"),
@@ -44,7 +47,7 @@ let package = Package(
         ),
         .target(
             name: "LLMTranslation",
-            dependencies: ["TranscriberCore"]
+            dependencies: ["TranscriberCore", .product(name: "OpenAI", package: "OpenAI")]
         ),
         .target(
             name: "MediaDecoding",
@@ -52,7 +55,7 @@ let package = Package(
         ),
         .target(
             name: "SpeechDetection",
-            dependencies: ["TranscriberCore", "AudioFeatures"]
+            dependencies: ["TranscriberCore", "AudioFeatures", .product(name: "onnxruntime", package: "onnxruntime-swift-package-manager")]
         ),
         .target(
             name: "SubtitleExport",
