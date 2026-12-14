@@ -60,8 +60,6 @@ public actor JobQueue {
     private var pendingLanguageModelStepCount = 0
     /// One queued file's audio can be decoded while the previous file is recognized.
     private var prefetchedAudio: (jobID: UUID, task: Task<PrefetchedAudio?, Never>)?
-    // Half an hour of 16 kHz mono Float PCM, about 110 MiB of samples.
-    private static let audioPrefetchBudget = AudioTime(seconds: 30 * 60)
     /// When each running job started, for the "done in" figure.
     private var jobStarts: [UUID: ContinuousClock.Instant] = [:]
     /// The idle queue waiting for a language model step to end or a job to arrive.
@@ -124,10 +122,10 @@ public actor JobQueue {
         jobs += newJobs
         publish()
         wakeDriver()
-        prefetchNextAudioIfRecognizing()
         for job in newJobs {
             log(.detail, job.id, "\(job.sourceURL.lastPathComponent): queued with \(model.displayName)")
         }
+        refreshAudioPrefetch()
     }
 
     public var isRunning: Bool {
@@ -197,7 +195,7 @@ public actor JobQueue {
         publish()
         log(.detail, jobID, "\(job.sourceURL.lastPathComponent): queued with \(model.displayName)")
         wakeDriver()
-        prefetchNextAudioIfRecognizing()
+        refreshAudioPrefetch()
     }
 
     public struct Retranscription: Sendable {
@@ -432,9 +430,9 @@ public actor JobQueue {
 
     public func remove(_ jobID: UUID) {
         jobTasks[jobID]?.cancel()
-        cancelAudioPrefetch(for: jobID)
         jobs.removeAll { $0.id == jobID }
         publish()
+        refreshAudioPrefetch()
     }
 
     public func removeFinished() {
@@ -444,12 +442,12 @@ public actor JobQueue {
 
     /// Cancels one job, in whichever stage it is; the queue goes on.
     public func cancel(_ jobID: UUID) {
-        cancelAudioPrefetch(for: jobID)
         if let task = jobTasks[jobID] {
             task.cancel()
         } else {
             update(jobID) { $0.status = .cancelled }
         }
+        refreshAudioPrefetch()
     }
 
     /// Stops after interrupting the running jobs, which go back to waiting;
@@ -498,7 +496,13 @@ public actor JobQueue {
                 case .transcription(let model):
                     let task = Task { await recognize(job, with: model, configuration: configuration) }
                     jobTasks[job.id] = task
+                    refreshAudioPrefetch()
                     await task.value
+                    // Model loading can fail before the job takes its audio.
+                    if prefetchedAudio?.jobID == job.id {
+                        prefetchedAudio?.task.cancel()
+                        prefetchedAudio = nil
+                    }
                     if jobTasks[job.id] == task {
                         jobTasks[job.id] = nil  // done, not handed to the language model lane
                     }
@@ -512,6 +516,10 @@ public actor JobQueue {
             // Gigabytes of weights and buffers: free them while no file waits.
             // The next file loads the model again (memory-mapped, about half a second).
             await unloadModel()
+            // A wake-up during the actor hop to the engine has no waiter yet.
+            if Task.isCancelled || jobs.contains(where: { $0.status == .queued && jobTasks[$0.id] == nil }) {
+                continue
+            }
             guard !jobTasks.isEmpty else {
                 break
             }
@@ -527,7 +535,7 @@ public actor JobQueue {
             prefetchedAudio = nil
             _ = await prefetch.task.value
         }
-        await unloadModel()
+        if Task.isCancelled { await unloadModel() }
         runningTask = nil
         isStopping = false
     }
@@ -549,7 +557,7 @@ public actor JobQueue {
     }
 
     /// Waits until no other recognition runs; the caller then owns it.
-    private func beginRecognition() async {
+    func beginRecognition() async {
         guard isRecognizing else {
             isRecognizing = true
             return
@@ -574,12 +582,13 @@ public actor JobQueue {
                 Task { await unloadModel() }
             }
         }
+        try Task.checkCancellation()
         let pipeline = try await loadPipeline(model, for: jobID, settings: configuration.engine)
         return try await pipeline.transcribe(fileAt: mediaURL, from: start, to: end, options: .init(filter: configuration.filter))
     }
 
     /// Hands recognition to the next waiter, or frees it.
-    private func endRecognition() {
+    func endRecognition() {
         if recognitionWaiters.isEmpty {
             isRecognizing = false
         } else {
@@ -588,7 +597,7 @@ public actor JobQueue {
     }
 
     private struct PrefetchedAudio: Sendable {
-        let audio: DecodedAudio
+        let audio: AudioPrefetch
         let version: FileVersion
     }
 
@@ -609,46 +618,54 @@ public actor JobQueue {
         }
     }
 
-    private func prefetchNextAudioIfRecognizing() {
-        guard prefetchedAudio == nil, runningTask?.isCancelled == false,
-              jobs.contains(where: { job in
-                  guard jobTasks[job.id]?.isCancelled == false else { return false }
-                  switch job.status {
-                  case .detectingSpeech, .transcribing: return true
-                  default: return false
-                  }
-              }),
-              let next = jobs.first(where: { $0.status == .queued && $0.model != nil && jobTasks[$0.id] == nil }) else { return }
+    /// Keep one slot for the earliest waiting transcription, including files
+    /// added while the driver is loading a model or waiting on the LLM lane.
+    private func refreshAudioPrefetch() {
+        guard runningTask?.isCancelled == false else { return }
+        let next = jobs.first { $0.status == .queued && $0.model != nil && jobTasks[$0.id] == nil }
+        if let current = prefetchedAudio {
+            // A starting job retains its audio until its pipeline is ready.
+            if current.jobID == next?.id || jobTasks[current.jobID]?.isCancelled == false { return }
+            current.task.cancel()
+            prefetchedAudio = nil
+        }
+        guard let next else { return }
         let url = next.sourceURL
-        prefetchedAudio = (next.id, Task.detached(priority: .utility) {
-            guard let version = FileVersion(of: url),
-                  let audio = try? MediaDecoder().decodeAudio(at: url, upTo: Self.audioPrefetchBudget) else { return nil }
-            return PrefetchedAudio(audio: audio, version: version)
+        let id = next.id
+        log(.detail, id, "\(url.lastPathComponent): prefetching audio…")
+        prefetchedAudio = (id, Task.detached(priority: .utility) { [weak self] in
+            guard !Task.isCancelled else { return nil }
+            let result: PrefetchedAudio?
+            if let version = FileVersion(of: url), let audio = try? MediaDecoder().prefetchAudio(at: url) {
+                result = PrefetchedAudio(audio: audio, version: version)
+            } else {
+                result = nil
+            }
+            guard !Task.isCancelled else { return nil }
+            let message = result == nil ? "audio prefetch unavailable" : "prefetched audio ready"
+            await self?.log(.detail, id, "\(url.lastPathComponent): \(message)")
+            return result
         })
     }
 
-    private func cancelAudioPrefetch(for jobID: UUID) {
-        if let prefetch = prefetchedAudio, prefetch.jobID == jobID {
-            prefetch.task.cancel()
-        }
-    }
-
     private func takePrefetchedAudio(for job: Job) async throws -> DecodedAudio? {
-        guard let prefetch = prefetchedAudio else { return nil }
+        guard let prefetch = prefetchedAudio, prefetch.jobID == job.id else { return nil }
         prefetchedAudio = nil
-        if prefetch.jobID != job.id {
-            prefetch.task.cancel()
-        }
+        refreshAudioPrefetch()
         let result = await withTaskCancellationHandler {
             await prefetch.task.value
         } onCancel: {
             prefetch.task.cancel()
         }
         try Task.checkCancellation()
-        guard prefetch.jobID == job.id, !prefetch.task.isCancelled, let result,
-              FileVersion(of: job.sourceURL) == result.version else { return nil }
+        guard !prefetch.task.isCancelled, let result,
+              FileVersion(of: job.sourceURL) == result.version,
+              let audio = try? await result.audio.decodedAudio() else {
+            try Task.checkCancellation()
+            return nil
+        }
         log(.detail, job.id, "Using prefetched audio")
-        return result.audio
+        return audio
     }
 
     /// Subtitles ready to be written, and what goes before the extension.
@@ -710,6 +727,7 @@ public actor JobQueue {
         await runStage(of: job, configuration: configuration) {
             await beginRecognition()
             defer { endRecognition() }
+            try Task.checkCancellation()
             let segments = try await recognizeSpeech(in: job, with: model, settings: configuration.engine, filter: configuration.filter)
             guard let llm = configuration.llm, llm.isUsable, !segments.isEmpty else {
                 return FinishedSubtitles(segments: segments)
@@ -805,7 +823,6 @@ public actor JobQueue {
         update(job.id) { $0.status = .loadingModel }
         let pipeline = try await loadPipeline(model, for: job.id, settings: settings)
         update(job.id) { $0.status = .decodingAudio }
-        log(.info, job.id, "Reading audio…")
 
         let jobID = job.id
         transcriptionStart = ContinuousClock.now
@@ -817,6 +834,7 @@ public actor JobQueue {
             if let audio = try await takePrefetchedAudio(for: job) {
                 return try await pipeline.transcribe(audio: audio, options: options, progress: report)
             }
+            log(.info, job.id, "Reading audio…")
             return try await pipeline.transcribe(fileAt: job.sourceURL, options: options, progress: report)
         }
         try Task.checkCancellation()
@@ -984,7 +1002,6 @@ public actor JobQueue {
             }
             update(jobID) { $0.status = .detectingSpeech }
             log(.info, jobID, "Detecting speech…")
-            prefetchNextAudioIfRecognizing()
         case .detectedSpeech(let spans, let padding):
             let speechSamples = spans.reduce(0) { $0 + max($1.duration.samples, 0) }
             log(.detail, jobID, "Speech: \(spans.count) span(s), \(ActivityFormatting.clock(AudioTime(samples: speechSamples).seconds)) in total")

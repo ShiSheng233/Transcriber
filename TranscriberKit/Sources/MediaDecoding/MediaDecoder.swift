@@ -31,16 +31,46 @@ public struct MediaDecoder: Sendable {
     }()
 
     public func decodeAudio(at url: URL) throws -> DecodedAudio {
-        var output = try decode(at: url, deliveringEvery: nil) { _ in }
+        try Task.checkCancellation()
+        var output = try decode(MediaInput(url: url), deliveringEvery: nil) { _ in }
         return DecodedAudio(samples: output.takeSamples(), timestampJumps: output.timestampJumps)
     }
 
-    /// Decodes speculatively only when the audio has a known duration under
-    /// the budget. The resampler also enforces the budget on actual output.
-    package func decodeAudio(at url: URL, upTo budget: AudioTime) throws -> DecodedAudio? {
+    /// Keep up to 110 MiB of samples in memory. For longer or unmeasured
+    /// inputs spool one minute at a time, with a ceiling of 1.72 GiB on disk.
+    package func prefetchAudio(
+        at url: URL,
+        memoryBudget: AudioTime = AudioTime(seconds: 30 * 60),
+        storageBudget: AudioTime = AudioTime(seconds: 8 * 60 * 60)
+    ) throws -> AudioPrefetch? {
+        try Task.checkCancellation()
+        let input = try MediaInput(url: url)
+        let duration = input.durationSeconds
+        if let duration, duration > storageBudget.seconds { return nil }
         do {
-            var output = try decode(at: url, deliveringEvery: nil, prefetchBudget: budget) { _ in }
-            return DecodedAudio(samples: output.takeSamples(), timestampJumps: output.timestampJumps)
+            if let duration, duration <= memoryBudget.seconds {
+                var output = try decode(input, deliveringEvery: nil, prefetchBudget: memoryBudget) { _ in }
+                return .memory(DecodedAudio(samples: output.takeSamples(), timestampJumps: output.timestampJumps))
+            }
+            // Leave at least half the free space for the active job and other
+            // apps. A concurrent write can still fail and discard this prefetch.
+            let volume = try FileManager.default.temporaryDirectory.resourceValues(forKeys: [.volumeAvailableCapacityKey])
+            guard let freeBytes = volume.volumeAvailableCapacity else { return nil }
+            let sampleLimit = min(storageBudget.samples, freeBytes / 2 / MemoryLayout<Float>.stride)
+            if let duration, duration > AudioTime(samples: sampleLimit).seconds { return nil }
+            let file = try AudioPrefetch.temporaryFile()
+            var sampleCount = 0
+            // Also cap each chunk before the resampler fills timestamp gaps.
+            let chunkLimit = AudioTime(samples: Self.defaultChunkSize * 2)
+            let output = try decode(input, deliveringEvery: Self.defaultChunkSize, prefetchBudget: chunkLimit) { samples in
+                guard samples.count <= sampleLimit - sampleCount else {
+                    throw AudioResampler.SampleLimitExceeded.exceeded
+                }
+                try Task.checkCancellation()
+                try samples.withUnsafeBytes { try file.write(contentsOf: $0) }
+                sampleCount += samples.count
+            }
+            return .file(file, sampleCount: sampleCount, timestampJumps: output.timestampJumps)
         } catch is AudioResampler.SampleLimitExceeded {
             return nil
         }
@@ -55,7 +85,8 @@ public struct MediaDecoder: Sendable {
         chunkSize: Int = Self.defaultChunkSize,
         consume: ([Float]) throws -> Void
     ) throws -> [AudioTimestampJump] {
-        try decode(at: url, deliveringEvery: max(chunkSize, 1), consume: consume).timestampJumps
+        try Task.checkCancellation()
+        return try decode(MediaInput(url: url), deliveringEvery: max(chunkSize, 1), consume: consume).timestampJumps
     }
 
     /// The requested slice on the same timeline as a whole-file decode.
@@ -155,13 +186,8 @@ public struct MediaDecoder: Sendable {
     public static let defaultChunkSize = 60 * AudioTime.sampleRate
 
     private func decode(
-        at url: URL, deliveringEvery chunkSize: Int?, prefetchBudget: AudioTime? = nil, consume: ([Float]) throws -> Void
+        _ input: MediaInput, deliveringEvery chunkSize: Int?, prefetchBudget: AudioTime? = nil, consume: ([Float]) throws -> Void
     ) throws -> Output {
-        try Task.checkCancellation()
-        let input = try MediaInput(url: url)
-        if let prefetchBudget, !input.hasKnownDuration(upTo: prefetchBudget) {
-            throw AudioResampler.SampleLimitExceeded.exceeded
-        }
         let resampler = AudioResampler(followsTimestamps: timestampHandling == .followTimestamps, maximumSamples: prefetchBudget?.samples)
         var output = Output(resampler: resampler, timeBase: input.timeBase)
         try readFrames(from: input) { frame in
@@ -336,12 +362,12 @@ private final class MediaInput {
         self.streamDuration = audioStream.pointee.duration
     }
 
-    func hasKnownDuration(upTo budget: AudioTime) -> Bool {
+    var durationSeconds: Double? {
         if streamDuration > 0 {
-            return Double(streamDuration) * av_q2d(timeBase) <= budget.seconds
+            return Double(streamDuration) * av_q2d(timeBase)
         }
         let containerDuration = formatContext.pointee.duration
-        return containerDuration > 0 && Double(containerDuration) / Double(AV_TIME_BASE) <= budget.seconds
+        return containerDuration > 0 ? Double(containerDuration) / Double(AV_TIME_BASE) : nil
     }
 
     deinit {

@@ -58,12 +58,15 @@ struct MediaDecoderTests {
         #expect(jumps == whole.timestampJumps)  // positions count the samples already handed over
     }
 
-    @Test func prefetchPreservesSamplesAndTimestampJumpsWithinItsBudget() throws {
+    @Test func prefetchPreservesSamplesAndTimestampJumpsInMemoryAndOnDisk() async throws {
         let url = try Self.fixtureURL("timestamp-gap.m4a")
         let decoder = MediaDecoder()
         let expected = try decoder.decodeAudio(at: url)
-        #expect(try decoder.decodeAudio(at: url, upTo: AudioTime(seconds: 5)) == expected)
-        #expect(try decoder.decodeAudio(at: url, upTo: AudioTime(seconds: 3)) == nil)
+        let memory = try #require(try decoder.prefetchAudio(at: url))
+        let disk = try #require(try decoder.prefetchAudio(at: url, memoryBudget: .zero))
+        #expect(try await memory.decodedAudio() == expected)
+        #expect(try await disk.decodedAudio() == expected)
+        #expect(try decoder.prefetchAudio(at: url, memoryBudget: .zero, storageBudget: AudioTime(seconds: 3)) == nil)
     }
 
     @Test func decodesALatePCMSliceAtExactSampleBoundaries() throws {

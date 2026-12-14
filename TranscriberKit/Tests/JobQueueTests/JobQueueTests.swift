@@ -175,6 +175,52 @@ struct JobQueueTests {
 }
 }
 
+struct JobQueuePrefetchTests {
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func replacesPrefetchWhenMidRunAdditionLeavesQueue(remove: Bool) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let modelFolder = folder.appendingPathComponent("test-model")
+        try FileManager.default.createDirectory(at: modelFolder, withIntermediateDirectories: true)
+        try Data(#"{"id":"test-model","name":"Test","language":"ja","task":"translate","llm_mode":"polish"}"#.utf8)
+            .write(to: modelFolder.appendingPathComponent("model.json"))
+        let model = try #require(ModelCatalog.scan(folder).model(withID: "test-model"))
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("MediaDecodingTests/Fixtures/timestamp-gap.m4a")
+        let next = folder.appendingPathComponent("next.m4a")
+        let last = folder.appendingPathComponent("last.m4a")
+        try FileManager.default.copyItem(at: fixture, to: next)
+        try FileManager.default.copyItem(at: fixture, to: last)
+
+        // Hold the editor's recognition slot so the first job cannot finish
+        // or load any weights while files arrive and leave the queue.
+        let queue = JobQueue()
+        await queue.beginRecognition()
+        await queue.add([fixture], model: model)
+        await queue.start(configuration: JobQueue.Configuration(
+            engine: EngineSettings(modelsDirectory: folder, backend: .whisperCpp, concurrentChunkCount: 1),
+            output: OutputSettings(formats: [], directory: folder)
+        ))
+        let logs = await queue.logs()
+        for await entry in logs where entry.message.hasSuffix(": started") { break }
+        await queue.add([next, last], model: model)
+        var ready: [String] = []
+        for await entry in logs where entry.message.hasSuffix(": prefetched audio ready") {
+            ready.append(entry.message)
+            guard ready.count == 1, let id = entry.jobID else { break }
+            if remove {
+                await queue.remove(id)
+            } else {
+                await queue.cancel(id)
+            }
+        }
+        await queue.stop()
+        await queue.endRecognition()
+        await queue.shutDown()
+        #expect(ready == ["next.m4a: prefetched audio ready", "last.m4a: prefetched audio ready"])
+    }
+}
+
 /// Stop and Cancel, with a real model (skipped where Models/ is missing).
 extension RealModelSuites {
 struct JobQueueStopTests {
@@ -193,8 +239,13 @@ struct JobQueueStopTests {
         )
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav")
         try FileManager.default.copyItem(at: Self.sample, to: copy)
-        await queue.add([Self.sample, copy], model: try #require(Self.whisperJa))
+        let model = try #require(Self.whisperJa)
+        await queue.beginRecognition()
+        await queue.add([Self.sample], model: model)
         await queue.start(configuration: configuration)
+        for await entry in await queue.logs() where entry.message.hasSuffix(": started") { break }
+        await queue.add([copy], model: model)
+        await queue.endRecognition()
         // Wait until the first job is transcribing.
         for await jobs in await queue.snapshots() {
             if case .transcribing = jobs[0].status {
@@ -218,7 +269,8 @@ struct JobQueueStopTests {
 
     @Test(.enabled(if: isAvailable), .timeLimit(.minutes(5)))
     func stopPutsTheRunningJobBackAndKeepsTheRest() async throws {
-        let (queue, _) = try await startTwoJobs()
+        let (queue, started) = try await startTwoJobs()
+        defer { try? FileManager.default.removeItem(at: started[1].sourceURL) }
         await queue.stop()
         let jobs = await waitUntilIdle(queue)
         await queue.shutDown()
@@ -228,6 +280,7 @@ struct JobQueueStopTests {
     @Test(.enabled(if: isAvailable), .timeLimit(.minutes(5)))
     func cancellingTheRunningJobMovesOnToTheNext() async throws {
         let (queue, jobs) = try await startTwoJobs()
+        defer { try? FileManager.default.removeItem(at: jobs[1].sourceURL) }
         await queue.cancel(jobs[0].id)
         let finished = await waitUntilIdle(queue)
         await queue.shutDown()
