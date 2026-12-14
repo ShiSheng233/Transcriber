@@ -50,13 +50,13 @@ final class SettingsViewModelEngineTests {
         #expect(viewModel.modelStatuses.map(\.isReady) == [false, true])
     }
 
-    @Test func cohereLanguageAppliesToNewJobsAndModelChangesAndSurvivesReload() throws {
+    @Test func cohereSettingsApplyToNewJobsAndModelChangesAndSurviveReload() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let configurations = [
             "auto": #"{"id":"auto","name":"Automatic","language":"auto","llm_mode":"translate","files":{"cohere_transcribe_2":"mlx"}}"#,
             "fixed": #"{"id":"fixed","name":"French","language":"fr","llm_mode":"translate","files":{"cohere_transcribe_2":"mlx"}}"#,
-            "whisper": #"{"id":"whisper","name":"Whisper","language":"ja","llm_mode":"translate","task":"transcribe"}"#,
+            "whisper": #"{"id":"whisper","name":"Whisper","language":"ja","llm_mode":"translate","task":"transcribe","vad":{"model":"speech"}}"#,
         ]
         for (name, configuration) in configurations {
             let directory = folder.appendingPathComponent(name, isDirectory: true)
@@ -73,21 +73,36 @@ final class SettingsViewModelEngineTests {
         let original = try #require(library.selectedModel)
         let queued = Job(sourceURL: folder.appendingPathComponent("audio.wav"), model: original)
         let whisper = try #require(library.models.first { $0.id == "whisper" })
+        #expect(original.cohereTranscribe2?.usesVAD == false)
+        let detectors = viewModel.modelStatuses.map(\.detail).filter { $0.hasPrefix("vad/") }
+        #expect(detectors == ["vad/speech.onnx"])
 
         viewModel.setCohereLanguage(.korean)
+        viewModel.setCohereVADEnabled(true)
+        #expect(library.selectedModel?.cohereTranscribe2?.usesVAD == true)
+        #expect(library.models.first { $0.id == "fixed" }?.cohereTranscribe2?.usesVAD == true)
+        #expect(queued.model?.cohereTranscribe2?.usesVAD == false)
+        #expect(viewModel.modelStatuses.map(\.detail).contains("vad/whisper-vad-asmr.onnx"))
         #expect(library.selectedModel?.cohereTranscribe2?.languageCode == "ko")
         #expect(library.models.first { $0.id == "fixed" }?.cohereTranscribe2?.languageCode == "ko")
         #expect(library.models.contains(whisper))
         #expect(queued.model?.cohereTranscribe2?.languageCode == "auto")
         let restored = ModelLibrary(settingsStore: SettingsStore(userDefaults: defaults))
         #expect(restored.selectedModel?.cohereTranscribe2?.languageCode == "ko")
+        #expect(restored.selectedModel?.cohereTranscribe2?.usesVAD == true)
 
         store.update { $0.modelID = "fixed" }
         viewModel.setCohereLanguage(.automatic)
         viewModel.reloadModels()
         #expect(library.selectedModel?.cohereTranscribe2?.languageCode == "auto")
+        #expect(library.selectedModel?.cohereTranscribe2?.usesVAD == true)
         viewModel.setCohereLanguage(.modelDefault)
         #expect(library.selectedModel?.cohereTranscribe2?.languageCode == "fr")
+        let grouped = Job(sourceURL: folder.appendingPathComponent("grouped.wav"), model: try #require(library.selectedModel))
+        viewModel.setCohereVADEnabled(false)
+        #expect(grouped.model?.cohereTranscribe2?.usesVAD == true)
+        #expect(library.selectedModel?.cohereTranscribe2?.usesVAD == false)
+        #expect(!viewModel.modelStatuses.map(\.detail).contains("vad/whisper-vad-asmr.onnx"))
     }
 
     @Test func olderSettingsPreserveTheConfiguredModelAndItsLanguage() throws {
@@ -95,6 +110,7 @@ final class SettingsViewModelEngineTests {
         let store = SettingsStore(userDefaults: defaults)
         #expect(store.settings.modelID == "custom")
         #expect(store.settings.cohereLanguage == .modelDefault)
+        #expect(!store.settings.cohereVADEnabled)
     }
 
     @Test(arguments: [EngineSettings.Backend.whisperCpp, .mlx])

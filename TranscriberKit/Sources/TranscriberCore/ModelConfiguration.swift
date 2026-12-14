@@ -113,6 +113,10 @@ struct ModelConfiguration: Decodable {
         let vadDefaults = ChickenRiceDefaults.vad
         let chunkingDefaults = ChickenRiceDefaults.chunking
         let mergeDefaults = ChickenRiceDefaults.merge
+        // A Cohere window can span 35 s without VAD. Keep its full interval if
+        // alignment fails, unless the model explicitly requests a duration cap.
+        let defaultDuration = files.cohereTranscribe2 != nil && merge?.enabled == false
+            ? AudioTime.zero : mergeDefaults.maximumSegmentDuration
         let segmentationDefaults = SegmentationSettings.chunks
         let cleanupDefaults = TextCleanupSettings.none
 
@@ -154,7 +158,7 @@ struct ModelConfiguration: Decodable {
             merge: MergeSettings(
                 isEnabled: merge?.enabled ?? mergeDefaults.isEnabled,
                 maximumGap: merge?.maxGapMs.map { AudioTime(milliseconds: $0) } ?? mergeDefaults.maximumGap,
-                maximumSegmentDuration: merge?.maxDurationMs.map { AudioTime(milliseconds: $0) } ?? mergeDefaults.maximumSegmentDuration
+                maximumSegmentDuration: merge?.maxDurationMs.map { AudioTime(milliseconds: $0) } ?? defaultDuration
             ),
             cleanup: TextCleanupSettings(
                 dropsEllipsisOnlyLines: cleanup?.dropEllipsisOnly ?? cleanupDefaults.dropsEllipsisOnlyLines,

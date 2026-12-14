@@ -29,6 +29,7 @@ struct AppSettings: Codable, Equatable {
     /// The `id` of a model.json in the models folder.
     var modelID: String
     var cohereLanguage: CohereLanguage
+    var cohereVADEnabled: Bool
     var backend: EngineSettings.Backend
     var concurrentChunkCount: Int
     /// Optional removal of likely-wrong subtitles; all off by default.
@@ -42,6 +43,7 @@ struct AppSettings: Codable, Equatable {
         modelsDirectory: URL.applicationSupportDirectory.appendingPathComponent("Transcriber/Models", isDirectory: true),
         modelID: "whisper-ja-1.5b",
         cohereLanguage: .modelDefault,
+        cohereVADEnabled: false,
         backend: .whisperCpp,
         concurrentChunkCount: 4,
         filter: .none,
@@ -74,6 +76,7 @@ extension AppSettings {
         modelsDirectory = try container.decodeIfPresent(URL.self, forKey: .modelsDirectory) ?? defaults.modelsDirectory
         modelID = try container.decodeIfPresent(String.self, forKey: .modelID) ?? defaults.modelID
         cohereLanguage = try container.decodeIfPresent(CohereLanguage.self, forKey: .cohereLanguage) ?? defaults.cohereLanguage
+        cohereVADEnabled = try container.decodeIfPresent(Bool.self, forKey: .cohereVADEnabled) ?? defaults.cohereVADEnabled
         backend = try container.decodeIfPresent(EngineSettings.Backend.self, forKey: .backend) ?? defaults.backend
         concurrentChunkCount = try container.decodeIfPresent(Int.self, forKey: .concurrentChunkCount) ?? defaults.concurrentChunkCount
         filter = try container.decodeIfPresent(SubtitleFilterSettings.self, forKey: .filter) ?? defaults.filter

@@ -9,7 +9,7 @@ macOS 原生字幕生成工具。把 [Faster-Whisper-TransWithAI-ChickenRice](ht
 | UI 框架 | AppKit（NSViewController / NSView），MVVM |
 | 最低系统 | macOS 15 |
 | 分发 | Developer ID 签名 + 公证，直接下载，Sparkle 更新，**不开沙盒** |
-| 识别引擎 | Whisper 使用 whisper.cpp 或 MLX，共用 Swift 解码逻辑（见 §5.1）。Qwen3-ASR 和 Cohere Transcribe 2 使用 MLX Audio Swift，语音分组和字幕时间由管线的 VAD 提供 |
+| 识别引擎 | Whisper 使用 whisper.cpp 或 MLX，共用 Swift 解码逻辑（见 §5.1）。Qwen3-ASR 和 Cohere Transcribe 2 使用 MLX Audio Swift。Qwen3-ASR 按 VAD 分组定时，Cohere 使用词级对齐，可关闭 VAD |
 | VAD | TransWithAI ASMR VAD 原版 ONNX 模型，使用 ONNX Runtime 的 CPU 执行提供程序 |
 | 链路 | 媒体解码、VAD、智能切块、语音拼接、时间戳映射、逐步 logits 处理、温度回退、分段、后处理全部在 Swift 中实现；后端只做张量计算 |
 | 模型 | **App 不内置模型**。Makefile 将 ggml、MLX 权重和共享 ONNX 模型放在 `Models/`（已 gitignore），App 从用户指定的模型目录读取 |
@@ -186,7 +186,7 @@ mlx-whisper 是 OpenAI `whisper/decoding.py`、`transcribe.py` 的近乎逐行�
 
 设置 › General › Engine 可选 whisper.cpp（默认 Metal，也能选 CPU）或 MLX。CLI 使用 `transcribe --cpu` 或 `transcribe --backend mlx`。两种 whisper.cpp 模式共用 ggml 权重。Cohere Transcribe 2 的识别语言可在设置 › Models 单独选择，默认跟随 `model.json`，已入队任务保留入队时的语言。
 
-所有模型共用 `vad/whisper-vad-asmr.onnx`，升级旧模型目录时运行 `make vad-model`。每个 30 秒窗口输入 80 × 3000 的 log-mel，输出 1500 个 logits，取 sigmoid 后每帧对应 20 ms。
+启用 VAD 的模型共用 `vad/whisper-vad-asmr.onnx`，升级旧模型目录时运行 `make vad-model`。每个 30 秒窗口输入 80 × 3000 的 log-mel，输出 1500 个 logits，取 sigmoid 后每帧对应 20 ms。
 
 ### 5.5 媒体解码
 
@@ -254,7 +254,9 @@ Qwen3-ASR 也使用这条 VAD 分组路径。`make qwen-asr-models` 下载
 MLX Swift 0.33.0 包含 [MLX #4622](https://github.com/ml-explore/mlx/pull/4622)，
 修复标量索引的 `Gather` 将空形状或步幅元数据传给 Metal `setBytes` 时触发的 API Validation 断言。
 
-`make cohere-transcribe-models` 下载 [Cohere Transcribe 2.0 BF16](https://huggingface.co/mlx-community/cohere-transcribe-2.0-bf16)。App 和 CLI 通过 MLX Audio Swift 0.2.2 在本地逐组转写，默认自动识别语言，使用 `clean` 模式。字幕起止时间沿用 VAD 分组，未启用逐词对齐。短语音自动检测语言容易出错，已知语种时可在 `model.json` 指定 `language`，例如 `ja` 或 `zh`。
+`make cohere-transcribe-models` 下载 [Cohere Transcribe 2.0 BF16](https://huggingface.co/mlx-community/cohere-transcribe-2.0-bf16)。App 和 CLI 默认自动识别语言，使用 `clean` 模式。短语音自动检测语言容易出错，已知语种时可在 `model.json` 指定 `language`，例如 `ja` 或 `zh`。
+
+Cohere 默认关闭 ASMR VAD，无需 ONNX 文件，直接处理完整音频。每窗最长 35 秒，在最后 5 秒内寻找低能量切点。在设置 › Models › Cohere Transcribe 2 勾选 **Use ASMR VAD**，或在 CLI 使用 `transcribe --vad`，可先检测语音并分组。新设置适用于新加入或切换到 Cohere 的任务。两种模式都用 CTC 和边界头对齐原文，按句末标点、停顿（默认 250 ms，相邻片段之间没有空格或标点时至少 500 ms）和时长（默认 6 秒）断句，用首尾词定时。对齐失败时保留原文，改用该组或该窗口的起止时间，并记录提示。
 
 ### 6.5 可选的字幕过滤（参照 WhisperJAV 的 sanitizer）
 

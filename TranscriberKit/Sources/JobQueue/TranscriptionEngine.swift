@@ -74,16 +74,17 @@ public actor TranscriptionEngine {
     }
 
     private static func makePipeline(for model: RecognitionModel, settings: EngineSettings) async throws -> TranscriptionPipeline {
-        let vadURL = try existing(settings.modelsDirectory.appendingPathComponent("vad/\(model.vadModelName).onnx"))
+        let vadURL = settings.modelsDirectory.appendingPathComponent("vad/\(model.vadModelName).onnx")
         switch model.decoding {
         case .whisper(let decoding):
-            return try makeWhisperPipeline(decoding: decoding, model: model, settings: settings, vadURL: vadURL)
+            return try makeWhisperPipeline(decoding: decoding, model: model, settings: settings, vadURL: existing(vadURL))
         case .qwen3ASR(let decoding):
-            return try await makeGroupPipeline(model: model, vadURL: vadURL, missingFile: decoding.firstMissingFile) {
+            return try await makeGroupPipeline(model: model, vadURL: existing(vadURL), missingFile: decoding.firstMissingFile) {
                 try await MLXGroupRecognizer.load(qwen: decoding)
             }
         case .cohereTranscribe2(let decoding):
-            return try await makeGroupPipeline(model: model, vadURL: vadURL, missingFile: decoding.firstMissingFile) {
+            let detector = decoding.usesVAD ? try existing(vadURL) : nil
+            return try await makeGroupPipeline(model: model, vadURL: detector, missingFile: decoding.firstMissingFile) {
                 try await MLXGroupRecognizer.load(cohere: decoding)
             }
         }
@@ -121,12 +122,12 @@ public actor TranscriptionEngine {
     }
 
     private static func makeGroupPipeline(
-        model: RecognitionModel, vadURL: URL, missingFile: URL?, load: () async throws -> MLXGroupRecognizer
+        model: RecognitionModel, vadURL: URL?, missingFile: URL?, load: () async throws -> MLXGroupRecognizer
     ) async throws -> TranscriptionPipeline {
         if let missingFile {
             throw TranscriptionEngineError.missingModel(missingFile)
         }
-        let vadModel = try WhisperVADModel(contentsOf: vadURL)
+        let vadModel = try vadURL.map { try WhisperVADModel(contentsOf: $0) }
         try Task.checkCancellation()
         let recognizer = try await load()
         return TranscriptionPipeline(

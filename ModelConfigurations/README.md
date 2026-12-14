@@ -18,9 +18,8 @@ The app lists every folder with a `model.json`; nothing about a model is built i
 
 Qwen3-ASR and Cohere Transcribe 2 run on MLX automatically. Each uses a
 directory containing `config.json`, `model.safetensors`, `tokenizer.json`
-and `tokenizer_config.json`. Each VAD group supplies the timing for one
-subtitle. Run `make vad-model` to install the shared ONNX file, including
-when upgrading a models folder that contains only the old compiled detector.
+and `tokenizer_config.json`. Qwen uses each VAD group as one subtitle.
+Run `make vad-model` to install the shared ONNX file for speech detection.
 
 - `make qwen-asr-models` installs Qwen3-ASR 1.7B JA Anime Galgame with its
   original BF16 weights (about 4.08 GB). `files.qwen3_asr` points to its
@@ -35,7 +34,16 @@ when upgrading a models folder that contains only the old compiled detector.
   `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`, `vi` or `zh`.
   `decoding.transcript_mode` defaults to `clean`. Set it to `verbatim` to
   retain fillers and repetitions. `decoding.max_new_tokens` defaults to 1024
-  per group. The supplied configuration groups up to six seconds of speech.
+  per window. Cohere uses word timestamps to split subtitles at sentence
+  endings, pauses (`group_gap_ms`) and the duration limit (`group_max_ms`).
+  The supplied model uses 250 ms and six seconds. Between adjacent pieces
+  with no space or punctuation, a pause must be at least 500 ms to trigger
+  a split. By default Cohere processes the full audio in windows of up to
+  35 seconds without the ONNX file. Turn on **Use ASMR VAD** in the same
+  settings pane or pass `transcribe --vad` to detect speech and group it
+  before recognition. `--no-vad` explicitly selects the default behavior.
+  If word alignment fails,
+  the transcript keeps the group or window times.
 
 All models require `id`, `name`, `language` and `llm_mode`. `llm_mode` is
 `polish` to polish the transcript or `translate` to translate it into the

@@ -86,6 +86,8 @@ public struct TranscriptionPipeline: Sendable {
     public enum Progress: Sendable {
         /// `timestampJumps`: holes and overlaps in the file's audio timeline.
         case decodedAudio(duration: AudioTime, timestampJumps: [AudioTimestampJump])
+        case detectingSpeech
+        case wordAlignmentFailed(chunk: AudioChunk)
         /// The outer VAD pass: its speech spans, each padded by `padding`.
         case detectedSpeech(spans: [SpeechSpan], padding: AudioTime)
         case plannedChunks(count: Int)
@@ -98,46 +100,47 @@ public struct TranscriptionPipeline: Sendable {
 
     private enum Recognizer: Sendable {
         case chunks(ChunkTranscriber)
-        case vadGroups(GroupTranscriber)
+        case groups(GroupTranscriber)
     }
 
-    private let voiceActivityDetector: VoiceActivityDetector
+    private let voiceActivityDetector: VoiceActivityDetector?
     private let recognizer: Recognizer
     private let settings: Settings
 
     public init(vadModel: WhisperVADModel, segmentGenerator: SegmentGenerator, settings: Settings = .chickenRice) {
         self.settings = settings
-        self.voiceActivityDetector = VoiceActivityDetector(model: vadModel, settings: settings.vad)
+        let detector = VoiceActivityDetector(model: vadModel, settings: settings.vad)
+        self.voiceActivityDetector = detector
         let spectrogram = LogMelSpectrogram(melBandCount: segmentGenerator.backend.melBandCount, framing: .wholeSignal)
         switch settings.segmentation.mode {
         case .chunks:
             recognizer = .chunks(ChunkTranscriber(
-                voiceActivityDetector: voiceActivityDetector,
+                voiceActivityDetector: detector,
                 segmentGenerator: segmentGenerator,
                 spectrogram: spectrogram,
                 samplingSeed: settings.samplingSeed
             ))
         case .vadGroups:
-            recognizer = .vadGroups(GroupTranscriber(
+            recognizer = .groups(GroupTranscriber(
                 segmentGenerator: segmentGenerator,
                 spectrogram: spectrogram,
-                leadingSilence: settings.segmentation.leadingSilence,
+                settings: settings.segmentation,
                 samplingSeed: settings.samplingSeed
             ))
         }
     }
 
     package init(
-        vadModel: WhisperVADModel,
+        vadModel: WhisperVADModel?,
         settings: Settings,
-        recognizeGroup: @escaping @Sendable ([Float]) async throws -> String
+        recognizeGroup: @escaping @Sendable ([Float]) async throws -> GroupTranscript
     ) {
         self.settings = settings
-        self.voiceActivityDetector = VoiceActivityDetector(model: vadModel, settings: settings.vad)
-        recognizer = .vadGroups(GroupTranscriber(recognize: { signal, _, _ in
-            let text = try await recognizeGroup(signal)
-            return text.isEmpty ? nil : (text, nil)
-        }, leadingSilence: settings.segmentation.leadingSilence))
+        self.voiceActivityDetector = vadModel.map { VoiceActivityDetector(model: $0, settings: settings.vad) }
+        recognizer = .groups(GroupTranscriber(recognize: { signal, _, _ in
+            let transcript = try await recognizeGroup(signal)
+            return transcript.text.isEmpty ? nil : transcript
+        }, settings: settings.segmentation))
     }
 
     public func transcribe(
@@ -197,11 +200,13 @@ public struct TranscriptionPipeline: Sendable {
         filter: SubtitleFilterSettings = .none,
         progress: @escaping @Sendable (Progress) -> Void = { _ in }
     ) async throws -> [TimedText] {
-        let speech = try voiceActivityDetector.speechSpans(in: samples)
-        progress(.detectedSpeech(spans: speech, padding: settings.vad.speechPadding))
-        // infer.py returns nothing when the outer VAD finds no speech at all.
-        guard speech.contains(where: { $0.end > $0.start }) else {
-            return []
+        var speech: [SpeechSpan] = []
+        if let voiceActivityDetector {
+            progress(.detectingSpeech)
+            speech = try voiceActivityDetector.speechSpans(in: samples)
+            progress(.detectedSpeech(spans: speech, padding: settings.vad.speechPadding))
+            // infer.py returns nothing when the outer VAD finds no speech at all.
+            guard speech.contains(where: { $0.end > $0.start }) else { return [] }
         }
 
         let segments: [TimedText]
@@ -210,11 +215,15 @@ public struct TranscriptionPipeline: Sendable {
             segments = try await transcribeInChunks(
                 chunkTranscriber, samples: samples, speech: speech, dropsRepetitionLoops: filter.dropsRepetitionLoops, progress: progress
             )
-        case .vadGroups(let groupTranscriber):
-            let groups = SpeechGrouper.groups(speech, duration: AudioTime(samples: samples.count), settings: settings.segmentation)
+        case .groups(let groupTranscriber):
+            let groups = voiceActivityDetector == nil
+                ? try CohereChunkPlanner.chunks(in: samples)
+                : SpeechGrouper.groups(speech, duration: AudioTime(samples: samples.count), settings: settings.segmentation)
             progress(.plannedChunks(count: groups.count))
             segments = try await transcribeConcurrently(groups, progress: progress) { group in
-                try await groupTranscriber.transcribe(group, of: samples, dropsRepetitionLoops: filter.dropsRepetitionLoops)
+                try await groupTranscriber.transcribe(
+                    group, of: samples, dropsRepetitionLoops: filter.dropsRepetitionLoops, progress: progress
+                )
             }
         }
         let cleaned = SubtitleTextCleanup.apply(

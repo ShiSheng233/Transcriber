@@ -6,6 +6,9 @@ final class ModelsSettingsViewController: SettingsPaneViewController {
     private lazy var cohereLanguage = SettingsForm.popUp(
         SettingsViewModel.cohereLanguages.map(\.title), target: self, action: #selector(cohereLanguageChanged(_:))
     )
+    private lazy var cohereVAD = NSButton(
+        checkboxWithTitle: String(localized: "Use ASMR VAD"), target: self, action: #selector(cohereVADChanged(_:))
+    )
 
     override func makeForm() -> NSView {
         let chooseButton = NSButton(title: String(localized: "Change…"), target: self, action: #selector(chooseFolder(_:)))
@@ -19,10 +22,11 @@ final class ModelsSettingsViewController: SettingsPaneViewController {
         return SettingsForm.page([
             SettingsForm.section(String(localized: "Models Folder"), rows: [
                 SettingsForm.row(control: folderControls),
-            ], footer: String(localized: "One folder per model, each with a model.json, plus vad/.")),
+            ], footer: String(localized: "One folder per model, each with a model.json. Models that use speech detection also need vad/.")),
             SettingsForm.section(String(localized: "Cohere Transcribe 2"), rows: [
                 SettingsForm.row(String(localized: "Spoken language"), control: cohereLanguage),
-            ], footer: String(localized: "Model Default uses the language in model.json, which is Automatic for the supplied model. Changes apply when you add files or switch a job to Cohere.")),
+                SettingsForm.row(control: cohereVAD),
+            ], footer: String(localized: "Model Default uses the language in model.json. Cohere processes all audio by default. Turn on ASMR VAD to detect speech first. Word alignment stays on either way. Changes apply when you add files or switch a job to Cohere.")),
             SettingsForm.section(String(localized: "Installed Models"), rows: [statusStack]),
         ])
     }
@@ -31,6 +35,7 @@ final class ModelsSettingsViewController: SettingsPaneViewController {
         folderPath.url = viewModel.settings.modelsDirectory
         let selected = viewModel.settings.cohereLanguage
         cohereLanguage.selectItem(at: SettingsViewModel.cohereLanguages.firstIndex { $0.choice == selected } ?? 0)
+        cohereVAD.state = viewModel.settings.cohereVADEnabled ? .on : .off
         statusStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let statuses = viewModel.hasNoModels
             ? [SettingsViewModel.ModelStatus(title: String(localized: "No models"), detail: String(localized: "This folder has no model.json files"), isReady: false)] + viewModel.modelStatuses
@@ -62,6 +67,10 @@ final class ModelsSettingsViewController: SettingsPaneViewController {
         viewModel.setCohereLanguage(languages[sender.indexOfSelectedItem].choice)
     }
 
+    @objc private func cohereVADChanged(_ sender: NSButton) {
+        viewModel.setCohereVADEnabled(sender.state == .on)
+    }
+
     @objc private func chooseFolder(_ sender: Any?) {
         guard let window = view.window else {
             return
@@ -70,7 +79,7 @@ final class ModelsSettingsViewController: SettingsPaneViewController {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.prompt = String(localized: "Choose")
-        panel.message = String(localized: "Choose the folder that holds the model folders and vad/.")
+        panel.message = String(localized: "Choose the folder that holds the model folders.")
         panel.directoryURL = viewModel.settings.modelsDirectory
         panel.beginSheetModal(for: window) { [weak self] response in
             if response == .OK, let url = panel.url {

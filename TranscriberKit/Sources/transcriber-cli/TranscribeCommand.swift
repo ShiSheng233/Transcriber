@@ -32,6 +32,9 @@ struct TranscribeCommand: AsyncParsableCommand {
     @Option(help: "Whisper backend: whispercpp or mlx. Qwen3-ASR and Cohere Transcribe 2 use MLX automatically.")
     var backend: String = "whispercpp"
 
+    @Flag(inversion: .prefixedNo, help: "Use ASMR VAD before Cohere Transcribe 2 word alignment (off by default).")
+    var vad: Bool?
+
     @Flag(help: "Enable whisper.cpp flash attention (faster, less faithful timestamps).")
     var flashAttention = false
 
@@ -99,8 +102,14 @@ struct TranscribeCommand: AsyncParsableCommand {
 
     func run() async throws {
         let models = URL(fileURLWithPath: modelsDirectory)
-        guard let recognitionModel = ModelCatalog.scan(models).model(withID: model) else {
+        guard var recognitionModel = ModelCatalog.scan(models).model(withID: model) else {
             throw ValidationError("no model \(model) in \(modelsDirectory); see the models command")
+        }
+        if let vad {
+            guard recognitionModel.cohereTranscribe2 != nil else {
+                throw ValidationError("--vad and --no-vad require a Cohere Transcribe 2 model")
+            }
+            recognitionModel.setCohereVADEnabled(vad)
         }
         let subtitleFormats = try formats.split(separator: ",").map { name in
             guard let format = SubtitleFormat(rawValue: String(name)) else {
@@ -140,7 +149,8 @@ struct TranscribeCommand: AsyncParsableCommand {
                     }
                 case .plannedChunks(let count): print("\(fileName): \(count) chunk(s)")
                 case .transcribedChunk(let completed, let count, _, _): print("  chunk \(completed)/\(count)")
-                case .detectedSpeech, .postProcessed: break
+                case .wordAlignmentFailed(let chunk): print("  warning: word alignment unavailable, using chunk \(chunk.index + 1) times")
+                case .detectingSpeech, .detectedSpeech, .postProcessed: break
                 }
             }
             let audioDuration = decodedDuration.withLock { $0 }

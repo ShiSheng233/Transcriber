@@ -49,8 +49,8 @@ final class SettingsViewModel {
     /// VAD models they use, then any model.json that could not be read.
     var modelStatuses: [ModelStatus] {
         let fileManager = FileManager.default
-        let catalog = library.catalog
-        var statuses = catalog.models.map { model in
+        let models = library.models
+        var statuses = models.map { model in
             func mlxAudioStatus(missingFile: URL?) -> ModelStatus {
                 let detail = missingFile.map { String(localized: "Missing model file: \($0.lastPathComponent)") } ?? model.summary
                 return ModelStatus(title: model.displayName, detail: detail, isReady: missingFile == nil)
@@ -68,7 +68,8 @@ final class SettingsViewModel {
                 : String(localized: "No \(settings.backend.displayName) weights in \(model.directory.lastPathComponent)/")
             return ModelStatus(title: model.displayName, detail: detail, isReady: isReady)
         }
-        for vadModel in Set(catalog.models.map(\.vadModelName)).sorted() {
+        let vadModels = models.lazy.filter { $0.cohereTranscribe2?.usesVAD != false }.map(\.vadModelName)
+        for vadModel in Set(vadModels).sorted() {
             let path = "vad/\(vadModel).onnx"
             statuses.append(ModelStatus(
                 title: String(localized: "Voice activity detection"),
@@ -76,7 +77,7 @@ final class SettingsViewModel {
                 isReady: fileManager.fileExists(atPath: settings.modelsDirectory.appendingPathComponent(path).path)
             ))
         }
-        for problem in catalog.problems {
+        for problem in library.catalog.problems {
             let folder = problem.configurationURL.deletingLastPathComponent().lastPathComponent
             statuses.append(ModelStatus(title: folder, detail: String(localized: "model.json could not be read"), isReady: false))
         }
@@ -110,6 +111,10 @@ final class SettingsViewModel {
 
     func setCohereLanguage(_ language: AppSettings.CohereLanguage) {
         library.setCohereLanguage(language)
+    }
+
+    func setCohereVADEnabled(_ enabled: Bool) {
+        library.setCohereVADEnabled(enabled)
     }
 
     func setEngine(_ backend: EngineSettings.Backend) {

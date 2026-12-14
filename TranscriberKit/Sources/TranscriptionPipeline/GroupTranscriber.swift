@@ -2,21 +2,20 @@ import AudioFeatures
 import TranscriberCore
 import WhisperDecoding
 
-/// Decodes one speech group as one subtitle, timed by the group itself
-/// (`SegmentationSettings.Mode.vadGroups`, for text-only models).
+/// Maps model-local word times back to the file. Text-only models use the whole group.
 struct GroupTranscriber: Sendable {
     typealias Recognize = @Sendable (_ signal: [Float], _ index: Int, _ dropsRepetitionLoops: Bool) async throws
-        -> (text: String, confidence: RecognitionConfidence?)?
+        -> GroupTranscript?
 
     let recognize: Recognize
-    let leadingSilence: AudioTime
+    let settings: SegmentationSettings
 
-    init(recognize: @escaping Recognize, leadingSilence: AudioTime) {
+    init(recognize: @escaping Recognize, settings: SegmentationSettings) {
         self.recognize = recognize
-        self.leadingSilence = leadingSilence
+        self.settings = settings
     }
 
-    init(segmentGenerator: SegmentGenerator, spectrogram: LogMelSpectrogram, leadingSilence: AudioTime, samplingSeed: UInt64) {
+    init(segmentGenerator: SegmentGenerator, spectrogram: LogMelSpectrogram, settings: SegmentationSettings, samplingSeed: UInt64) {
         self.init(recognize: { signal, index, dropsRepetitionLoops in
             var generator = SeededRandomNumberGenerator(seed: samplingSeed &+ UInt64(index))
             guard let decoded = try segmentGenerator.text(for: spectrogram.features(for: signal), generator: &generator) else {
@@ -24,22 +23,41 @@ struct GroupTranscriber: Sendable {
             }
             let decoding = segmentGenerator.decoder.windowDecoder.settings
             if dropsRepetitionLoops, decoded.isRepetitionLoop(decoding) { return nil }
-            return (decoded.text, decoded.confidence(settings: decoding))
-        }, leadingSilence: leadingSilence)
+            return GroupTranscript(text: decoded.text, confidence: decoded.confidence(settings: decoding))
+        }, settings: settings)
     }
 
     /// - Parameter dropsRepetitionLoops: leave out text still repetitive
     ///   after every temperature (`SubtitleFilterSettings`).
-    func transcribe(_ group: AudioChunk, of samples: [Float], dropsRepetitionLoops: Bool) async throws -> [TimedText] {
-        let groupSamples = samples[group.sampleRange(inAudioOfLength: samples.count)]
+    func transcribe(
+        _ group: AudioChunk, of samples: [Float], dropsRepetitionLoops: Bool,
+        progress: @Sendable (TranscriptionPipeline.Progress) -> Void
+    ) async throws -> [TimedText] {
+        let range = group.sampleRange(inAudioOfLength: samples.count)
+        let groupSamples = samples[range]
         guard !groupSamples.isEmpty else {
             return []
         }
-        let signal = [Float](repeating: 0, count: leadingSilence.samples) + groupSamples
+        let leadingSilence = settings.leadingSilence
+        let signal = leadingSilence == .zero && range == samples.indices
+            ? samples : [Float](repeating: 0, count: leadingSilence.samples) + groupSamples
         guard let decoded = try await recognize(signal, group.index, dropsRepetitionLoops) else { return [] }
+        let start = AudioTime(samples: range.lowerBound)
+        let end = AudioTime(samples: range.upperBound)
+        if let words = decoded.words {
+            let offset = start - leadingSilence
+            var cues = AlignedSubtitles.split(text: decoded.text, words: words, settings: settings)
+            for index in cues.indices {
+                cues[index].start = max(start, offset + cues[index].start)
+                cues[index].end = min(end, offset + cues[index].end)
+            }
+            // Keep all of the text if a cue falls entirely in the added silence.
+            if !cues.isEmpty, cues.allSatisfy({ $0.start < $0.end }) { return cues }
+            progress(.wordAlignmentFailed(chunk: group))
+        }
         return [TimedText(
-            start: AudioTime(seconds: group.startSeconds),
-            end: AudioTime(seconds: group.endSeconds),
+            start: start,
+            end: end,
             text: decoded.text,
             confidence: decoded.confidence
         )]

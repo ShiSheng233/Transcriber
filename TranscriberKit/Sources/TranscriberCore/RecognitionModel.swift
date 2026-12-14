@@ -44,10 +44,11 @@ public struct RecognitionModel: Hashable, Sendable, Identifiable {
         }
 
         public let directory: URL
-        /// Spoken language, or "auto" for detection within each VAD group.
+        /// Spoken language, or "auto" for detection within each audio window.
         public internal(set) var languageCode: String
         public let transcriptMode: TranscriptMode
         public let maximumGeneratedTokenCount: Int
+        public internal(set) var usesVAD = false
 
         public var firstMissingFile: URL? {
             RecognitionModel.firstMissingMLXAudioFile(in: directory)
@@ -87,6 +88,12 @@ public struct RecognitionModel: Hashable, Sendable, Identifiable {
     public mutating func setCohereLanguageCode(_ code: String) {
         guard case .cohereTranscribe2(var settings) = decoding else { return }
         settings.languageCode = code
+        decoding = .cohereTranscribe2(settings)
+    }
+
+    public mutating func setCohereVADEnabled(_ enabled: Bool) {
+        guard case .cohereTranscribe2(var settings) = decoding else { return }
+        settings.usesVAD = enabled
         decoding = .cohereTranscribe2(settings)
     }
 

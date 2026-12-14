@@ -17,20 +17,29 @@ final class ModelLibrary {
         let directory = settingsStore.settings.modelsDirectory
         scannedDirectory = directory
         catalog = ModelCatalog.scan(directory)
-        applyCohereLanguage()
+        applyCohereSettings()
     }
 
     func setCohereLanguage(_ language: AppSettings.CohereLanguage) {
         settingsStore.update { $0.cohereLanguage = language }
-        applyCohereLanguage()
+        applyCohereSettings()
     }
 
-    private func applyCohereLanguage() {
-        let language = settingsStore.settings.cohereLanguage
+    func setCohereVADEnabled(_ enabled: Bool) {
+        settingsStore.update { $0.cohereVADEnabled = enabled }
+        applyCohereSettings()
+    }
+
+    private func applyCohereSettings() {
+        let settings = settingsStore.settings
         var configured = catalog.models
-        if language != .modelDefault {
-            for index in configured.indices where configured[index].cohereTranscribe2 != nil {
-                configured[index].setCohereLanguageCode(language.rawValue)
+        for index in configured.indices {
+            guard let cohere = configured[index].cohereTranscribe2 else { continue }
+            if settings.cohereLanguage != .modelDefault {
+                configured[index].setCohereLanguageCode(settings.cohereLanguage.rawValue)
+            }
+            if cohere.usesVAD != settings.cohereVADEnabled {
+                configured[index].setCohereVADEnabled(settings.cohereVADEnabled)
             }
         }
         models = configured
@@ -45,7 +54,7 @@ final class ModelLibrary {
     func reload() {
         scannedDirectory = settingsStore.settings.modelsDirectory
         catalog = ModelCatalog.scan(scannedDirectory)
-        applyCohereLanguage()
+        applyCohereSettings()
     }
 
     func reloadIfFolderChanged() {
