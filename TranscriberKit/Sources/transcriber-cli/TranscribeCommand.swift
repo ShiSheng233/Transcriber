@@ -29,14 +29,11 @@ struct TranscribeCommand: AsyncParsableCommand {
     @Option(help: "Write subtitles here instead of next to each input.")
     var outputDirectory: String?
 
-    @Option(help: "Whisper backend: whispercpp or mlx. Qwen3-ASR uses MLX automatically.")
+    @Option(help: "Whisper backend: whispercpp or mlx. Qwen3-ASR and Cohere Transcribe 2 use MLX automatically.")
     var backend: String = "whispercpp"
 
     @Flag(help: "Enable whisper.cpp flash attention (faster, less faithful timestamps).")
     var flashAttention = false
-
-    @Option(help: "whisper.cpp encoder: model (as its model.json says), metal or coreml.")
-    var encoder: String = "model"
 
     @Flag(help: "Run whisper.cpp on the CPU instead of Metal.")
     var cpu = false
@@ -44,7 +41,7 @@ struct TranscribeCommand: AsyncParsableCommand {
     @Option(help: "ggml file in the model's folder instead of the configured one, e.g. ggml-q8_0.bin.")
     var ggmlFile: String?
 
-    @Option(help: "Chunks decoded at the same time.")
+    @Option(help: "Whisper chunks decoded at the same time.")
     var concurrency: Int = TranscriptionPipeline.Settings.chickenRice.concurrentChunkCount
 
     @Option(help: "LLM model id: polishes or translates the output, as the model's llm_mode says.")
@@ -183,19 +180,9 @@ struct TranscribeCommand: AsyncParsableCommand {
             guard let weights else {
                 throw ValidationError("\(model) has no whisper.cpp weights")
             }
-            let encoderBackend: WhisperEncoderBackend
-            switch encoder {
-            case "model":
-                // As the app does: Core ML when asked for and converted, else Metal.
-                let hasCoreMLEncoder = FileManager.default.fileExists(atPath: WhisperModel.coreMLEncoderURL(forModelAt: weights).path)
-                encoderBackend = recognitionModel.whisperCppEncoder == .coreML && hasCoreMLEncoder ? .coreML : .metal
-            case "metal": encoderBackend = .metal
-            case "coreml": encoderBackend = .coreML
-            default: throw ValidationError("encoder must be model, metal or coreml")
-            }
-            print("whisper.cpp encoder: \(encoderBackend == .coreML ? "Core ML" : "Metal")")
+            print("whisper.cpp device: \(cpu ? "CPU" : "Metal")")
             whisperBackend = WhisperCppBackend(model: try WhisperModel(
-                contentsOf: weights, encoderBackend: encoderBackend, usesGPU: !cpu, usesFlashAttention: flashAttention
+                contentsOf: weights, usesGPU: !cpu, usesFlashAttention: flashAttention
             ))
         case "mlx":
             guard let weights = recognitionModel.files.mlx else {
@@ -205,7 +192,7 @@ struct TranscribeCommand: AsyncParsableCommand {
         default:
             throw ValidationError("backend must be whispercpp or mlx")
         }
-        let vadModel = try WhisperVADModel(compiledModelAt: models.appendingPathComponent("vad/\(recognitionModel.vadModelName).mlmodelc"))
+        let vadModel = try WhisperVADModel(contentsOf: models.appendingPathComponent("vad/\(recognitionModel.vadModelName).onnx"))
         let segmentGenerator = SegmentGenerator(
             backend: whisperBackend,
             decoder: FallbackDecoder(windowDecoder: WindowDecoder(tokenizer: tokenizer, settings: decoding))

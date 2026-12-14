@@ -8,10 +8,7 @@ struct ModelConfiguration: Decodable {
         var whisperCpp: String?
         var mlx: String?
         var qwen3Asr: String?
-    }
-
-    struct WhisperCpp: Decodable {
-        var encoder: RecognitionModel.WhisperCppEncoder?
+        var cohereTranscribe2: String?
     }
 
     struct Decoding: Decodable {
@@ -24,6 +21,7 @@ struct ModelConfiguration: Decodable {
         var suppressBlank: Bool?
         var maxInitialTimestamp: Double?
         var maxNewTokens: Int?
+        var transcriptMode: RecognitionModel.CohereTranscribe2.TranscriptMode?
         /// false for models trained without timestamp tokens.
         var timestamps: Bool?
         var noRepeatNgramSize: Int?
@@ -74,7 +72,6 @@ struct ModelConfiguration: Decodable {
     var task: TranscriptionTask?
     var llmMode: RecognitionModel.LLMMode
     var files: Files?
-    var whisperCpp: WhisperCpp?
     var decoding: Decoding?
     var vad: VAD?
     var chunking: Chunking?
@@ -84,19 +81,34 @@ struct ModelConfiguration: Decodable {
 
     func model(in directory: URL) throws -> RecognitionModel {
         let files = files ?? Files()
-        let qwen3ASR = files.qwen3Asr.map { directory.appendingPathComponent($0, isDirectory: true) }
+        let mlxAudioDirectory: URL?
         let ggmlName = files.whisperCpp ?? "ggml.bin"
         let mlxName = files.mlx ?? "mlx"
         let modelDecoding: RecognitionModel.Decoding
-        if let qwen3ASR {
+        switch (files.qwen3Asr, files.cohereTranscribe2) {
+        case (let name?, nil):
+            let qwen3ASR = directory.appendingPathComponent(name, isDirectory: true)
+            mlxAudioDirectory = qwen3ASR
             modelDecoding = .qwen3ASR(.init(
                 directory: qwen3ASR, languageCode: language, maximumGeneratedTokenCount: decoding?.maxNewTokens ?? 128
             ))
-        } else {
+        case (nil, let name?):
+            let cohere = directory.appendingPathComponent(name, isDirectory: true)
+            mlxAudioDirectory = cohere
+            modelDecoding = .cohereTranscribe2(.init(
+                directory: cohere, languageCode: language, transcriptMode: decoding?.transcriptMode ?? .clean,
+                maximumGeneratedTokenCount: decoding?.maxNewTokens ?? 1024
+            ))
+        case (nil, nil):
+            mlxAudioDirectory = nil
             guard let task else {
                 throw DecodingError.keyNotFound(CodingKeys.task, .init(codingPath: [], debugDescription: "A Whisper model requires a task token"))
             }
             modelDecoding = .whisper(whisperDecoding(task: task))
+        case (.some, .some):
+            throw DecodingError.dataCorrupted(.init(
+                codingPath: [CodingKeys.files], debugDescription: "Specify only one of qwen3_asr and cohere_transcribe_2"
+            ))
         }
         let vadDefaults = ChickenRiceDefaults.vad
         let chunkingDefaults = ChickenRiceDefaults.chunking
@@ -113,11 +125,10 @@ struct ModelConfiguration: Decodable {
             llmMode: llmMode,
             directory: directory,
             files: .init(
-                tokenizer: directory.appendingPathComponent(files.tokenizer ?? "tokenizer.json"),
-                whisperCpp: qwen3ASR != nil || ggmlName.isEmpty ? nil : directory.appendingPathComponent(ggmlName),
-                mlx: qwen3ASR != nil || mlxName.isEmpty ? nil : directory.appendingPathComponent(mlxName, isDirectory: true)
+                tokenizer: (mlxAudioDirectory ?? directory).appendingPathComponent(files.tokenizer ?? "tokenizer.json"),
+                whisperCpp: mlxAudioDirectory != nil || ggmlName.isEmpty ? nil : directory.appendingPathComponent(ggmlName),
+                mlx: mlxAudioDirectory != nil || mlxName.isEmpty ? nil : directory.appendingPathComponent(mlxName, isDirectory: true)
             ),
-            whisperCppEncoder: whisperCpp?.encoder ?? .metal,
             decoding: modelDecoding,
             vadModelName: vad?.model ?? "whisper-vad-asmr",
             vad: VADSettings(
@@ -135,7 +146,7 @@ struct ModelConfiguration: Decodable {
                 splitWindowFactor: chunking?.splitWindowFactor ?? chunkingDefaults.splitWindowFactor
             ),
             segmentation: SegmentationSettings(
-                mode: qwen3ASR != nil ? .vadGroups : (segmentation?.mode ?? segmentationDefaults.mode),
+                mode: mlxAudioDirectory != nil ? .vadGroups : (segmentation?.mode ?? segmentationDefaults.mode),
                 groupGap: segmentation?.groupGapMs.map { AudioTime(milliseconds: $0) } ?? segmentationDefaults.groupGap,
                 groupMaximumDuration: segmentation?.groupMaxMs.map { AudioTime(milliseconds: $0) } ?? segmentationDefaults.groupMaximumDuration,
                 leadingSilence: segmentation?.leadingSilenceMs.map { AudioTime(milliseconds: $0) } ?? segmentationDefaults.leadingSilence

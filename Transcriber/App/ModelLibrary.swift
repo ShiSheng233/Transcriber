@@ -8,6 +8,8 @@ import TranscriberCore
 final class ModelLibrary {
     private let settingsStore: SettingsStore
     private(set) var catalog: ModelCatalog
+    /// New files and explicit model changes use these settings. Jobs keep their own copy.
+    private(set) var models: [RecognitionModel] = []
     private var scannedDirectory: URL
 
     init(settingsStore: SettingsStore) {
@@ -15,20 +17,35 @@ final class ModelLibrary {
         let directory = settingsStore.settings.modelsDirectory
         scannedDirectory = directory
         catalog = ModelCatalog.scan(directory)
+        applyCohereLanguage()
     }
 
-    var models: [RecognitionModel] {
-        catalog.models
+    func setCohereLanguage(_ language: AppSettings.CohereLanguage) {
+        settingsStore.update { $0.cohereLanguage = language }
+        applyCohereLanguage()
+    }
+
+    private func applyCohereLanguage() {
+        let language = settingsStore.settings.cohereLanguage
+        var configured = catalog.models
+        if language != .modelDefault {
+            for index in configured.indices where configured[index].cohereTranscribe2 != nil {
+                configured[index].setCohereLanguageCode(language.rawValue)
+            }
+        }
+        models = configured
     }
 
     /// The model new files use: the chosen one, else the first installed one.
     var selectedModel: RecognitionModel? {
-        catalog.model(withID: settingsStore.settings.modelID) ?? catalog.models.first
+        let modelID = settingsStore.settings.modelID
+        return models.first { $0.id == modelID } ?? models.first
     }
 
     func reload() {
         scannedDirectory = settingsStore.settings.modelsDirectory
         catalog = ModelCatalog.scan(scannedDirectory)
+        applyCohereLanguage()
     }
 
     func reloadIfFolderChanged() {

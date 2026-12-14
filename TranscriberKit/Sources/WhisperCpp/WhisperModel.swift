@@ -12,11 +12,9 @@ public final class WhisperModel: @unchecked Sendable {
     let context: OpaquePointer
 
     public let info: WhisperModelInfo
-    public let encoderBackend: WhisperEncoderBackend
 
     public init(
         contentsOf modelURL: URL,
-        encoderBackend: WhisperEncoderBackend = .metal,
         usesGPU: Bool = true,
         usesFlashAttention: Bool = false
     ) throws(WhisperModelError) {
@@ -32,25 +30,10 @@ public final class WhisperModel: @unchecked Sendable {
         // from the original (see docs/ARCHITECTURE.md §9).
         parameters.flash_attn = usesGPU && usesFlashAttention
 
-        let loadedContext: OpaquePointer?
-        switch encoderBackend {
-        case .metal:
-            loadedContext = WhisperModelFileReader.makeContext(fromModelAt: modelURL, parameters: parameters)
-        case .coreML:
-            // Checked here because, with fallback enabled, whisper.cpp would
-            // silently use Metal when the encoder is missing.
-            let encoderURL = Self.coreMLEncoderURL(forModelAt: modelURL)
-            guard FileManager.default.fileExists(atPath: encoderURL.path) else {
-                throw .coreMLEncoderNotFound(encoderURL)
-            }
-            loadedContext = whisper_init_from_file_with_params_no_state(modelURL.path, parameters)
-        }
-
-        guard let loadedContext else {
+        guard let loadedContext = whisper_init_from_file_with_params_no_state(modelURL.path, parameters) else {
             throw .loadFailed(modelURL)
         }
         self.context = loadedContext
-        self.encoderBackend = encoderBackend
         self.info = WhisperModelInfo(
             typeName: String(cString: whisper_model_type_readable(loadedContext)),
             melBandCount: Int(whisper_model_n_mels(loadedContext)),
@@ -63,20 +46,5 @@ public final class WhisperModel: @unchecked Sendable {
 
     deinit {
         whisper_free(context)
-    }
-
-    /// The Core ML encoder whisper.cpp looks for, mirroring
-    /// `whisper_get_coreml_path_encoder`: drop the extension and a quantization
-    /// suffix such as `-q8_0`, then append `-encoder.mlmodelc`.
-    public static func coreMLEncoderURL(forModelAt modelURL: URL) -> URL {
-        var stem = modelURL.deletingPathExtension().lastPathComponent
-        if let dash = stem.lastIndex(of: "-") {
-            let suffix = Array(stem[dash...])
-            let isQuantizationSuffix = suffix.count == 5 && suffix[1] == "q" && suffix[3] == "_"
-            if isQuantizationSuffix {
-                stem = String(stem[..<dash])
-            }
-        }
-        return modelURL.deletingLastPathComponent().appendingPathComponent(stem + "-encoder.mlmodelc")
     }
 }

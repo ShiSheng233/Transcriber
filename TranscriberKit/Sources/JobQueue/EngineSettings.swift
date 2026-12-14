@@ -5,6 +5,7 @@ import TranscriberCore
 public struct EngineSettings: Hashable, Sendable, Codable {
     public enum Backend: String, CaseIterable, Hashable, Sendable, Codable {
         case whisperCpp
+        case whisperCppCPU
         case mlx
     }
 
@@ -13,32 +14,29 @@ public struct EngineSettings: Hashable, Sendable, Codable {
     public var modelsDirectory: URL
     public var backend: Backend
     public var concurrentChunkCount: Int
-    /// whisper.cpp runs the encoder on the Neural Engine (Core ML) for models
-    /// whose model.json allows it and that have a converted encoder; all
-    /// other models, and MLX, are unaffected.
-    public var usesNeuralEngineEncoder: Bool
 
-    public init(modelsDirectory: URL, backend: Backend, concurrentChunkCount: Int, usesNeuralEngineEncoder: Bool = true) {
+    public init(modelsDirectory: URL, backend: Backend, concurrentChunkCount: Int) {
         self.modelsDirectory = modelsDirectory
         self.backend = backend
         self.concurrentChunkCount = concurrentChunkCount
-        self.usesNeuralEngineEncoder = usesNeuralEngineEncoder
     }
 }
 
 extension EngineSettings.Backend {
     public var displayName: String {
         switch self {
-        case .whisperCpp: "whisper.cpp"
+        case .whisperCpp: "whisper.cpp (Metal)"
+        case .whisperCppCPU: "whisper.cpp (CPU)"
         case .mlx: "MLX"
         }
     }
 
     /// The weights this engine loads for `model`.
     public func weights(of model: RecognitionModel) -> URL? {
-        switch self {
-        case .whisperCpp: model.files.whisperCpp
-        case .mlx: model.files.mlx
+        switch model.decoding {
+        case .qwen3ASR(let settings): settings.directory.appendingPathComponent("model.safetensors")
+        case .cohereTranscribe2(let settings): settings.directory.appendingPathComponent("model.safetensors")
+        case .whisper: self == .mlx ? model.files.mlx : model.files.whisperCpp
         }
     }
 }

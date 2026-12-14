@@ -12,16 +12,6 @@ public struct RecognitionModel: Hashable, Sendable, Identifiable {
         case translate
     }
 
-    /// Where whisper.cpp runs the audio encoder for this model.
-    public enum WhisperCppEncoder: String, Hashable, Sendable, Decodable {
-        /// The Metal GPU, like the decoder.
-        case metal
-        /// Core ML (the Neural Engine where it can), from
-        /// `ggml-encoder.mlmodelc` next to the weights (`make coreml-encoders`);
-        /// Metal when that file is missing.
-        case coreML = "coreml"
-    }
-
     public struct Files: Hashable, Sendable {
         public let tokenizer: URL
         /// ggml weights for whisper.cpp, if converted.
@@ -33,6 +23,7 @@ public struct RecognitionModel: Hashable, Sendable, Identifiable {
     public enum Decoding: Hashable, Sendable {
         case whisper(DecodingSettings)
         case qwen3ASR(Qwen3ASR)
+        case cohereTranscribe2(CohereTranscribe2)
     }
 
     public struct Qwen3ASR: Hashable, Sendable {
@@ -80,15 +71,26 @@ public struct RecognitionModel: Hashable, Sendable, Identifiable {
     public let llmMode: LLMMode
     public let directory: URL
     public let files: Files
-    public let whisperCppEncoder: WhisperCppEncoder
-    public let decoding: Decoding
+    public internal(set) var decoding: Decoding
 
     public var qwen3ASR: Qwen3ASR? {
         guard case .qwen3ASR(let settings) = decoding else { return nil }
         return settings
     }
 
-    /// The VAD model's name: `vad/<name>.mlmodelc` in the models folder.
+    public var cohereTranscribe2: CohereTranscribe2? {
+        guard case .cohereTranscribe2(let settings) = decoding else { return nil }
+        return settings
+    }
+
+    /// Overrides the spoken language on this copy of a Cohere model.
+    public mutating func setCohereLanguageCode(_ code: String) {
+        guard case .cohereTranscribe2(var settings) = decoding else { return }
+        settings.languageCode = code
+        decoding = .cohereTranscribe2(settings)
+    }
+
+    /// The VAD model's name: `vad/<name>.onnx` in the models folder.
     public let vadModelName: String
     public let vad: VADSettings
     public let chunking: ChunkingSettings

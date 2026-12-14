@@ -36,7 +36,12 @@ public actor TranscriptionEngine {
     /// that every buffer was freed, so call this before quitting.
     public func unload() {
         loadGeneration += 1
-        let usesMLX = loaded.map { $0.key.model.qwen3ASR != nil || $0.key.settings.backend == .mlx } ?? false
+        let usesMLX = loaded.map { entry in
+            switch entry.key.model.decoding {
+            case .whisper: entry.key.settings.backend == .mlx
+            case .qwen3ASR, .cohereTranscribe2: true
+            }
+        } ?? false
         loaded = nil
         // Only after MLX ran: touching MLX otherwise would start it up.
         if usesMLX {
@@ -69,23 +74,32 @@ public actor TranscriptionEngine {
     }
 
     private static func makePipeline(for model: RecognitionModel, settings: EngineSettings) async throws -> TranscriptionPipeline {
-        let vadURL = try existing(settings.modelsDirectory.appendingPathComponent("vad/\(model.vadModelName).mlmodelc"))
-        let decoding: DecodingSettings
+        let vadURL = try existing(settings.modelsDirectory.appendingPathComponent("vad/\(model.vadModelName).onnx"))
         switch model.decoding {
-        case .qwen3ASR(let qwen):
-            return try await makeQwenPipeline(decoding: qwen, model: model, vadURL: vadURL)
-        case .whisper(let whisper):
-            decoding = whisper
+        case .whisper(let decoding):
+            return try makeWhisperPipeline(decoding: decoding, model: model, settings: settings, vadURL: vadURL)
+        case .qwen3ASR(let decoding):
+            return try await makeGroupPipeline(model: model, vadURL: vadURL, missingFile: decoding.firstMissingFile) {
+                try await MLXGroupRecognizer.load(qwen: decoding)
+            }
+        case .cohereTranscribe2(let decoding):
+            return try await makeGroupPipeline(model: model, vadURL: vadURL, missingFile: decoding.firstMissingFile) {
+                try await MLXGroupRecognizer.load(cohere: decoding)
+            }
         }
+    }
 
+    private static func makeWhisperPipeline(
+        decoding: DecodingSettings, model: RecognitionModel, settings: EngineSettings, vadURL: URL
+    ) throws -> TranscriptionPipeline {
         let backend: any WhisperBackend
         switch settings.backend {
-        case .whisperCpp:
+        case .whisperCpp, .whisperCppCPU:
             guard let weights = model.files.whisperCpp else {
                 throw TranscriptionEngineError.unsupportedBackend(model: model.displayName, backend: settings.backend)
             }
             backend = WhisperCppBackend(model: try WhisperModel(
-                contentsOf: try existing(weights), encoderBackend: whisperCppEncoder(for: model, settings: settings) ?? .metal
+                contentsOf: try existing(weights), usesGPU: settings.backend == .whisperCpp
             ))
         case .mlx:
             guard let weights = model.files.mlx else {
@@ -100,42 +114,26 @@ public actor TranscriptionEngine {
         ))
         let pipelineSettings = TranscriptionPipeline.Settings(model: model, concurrentChunkCount: settings.concurrentChunkCount)
         return TranscriptionPipeline(
-            vadModel: try WhisperVADModel(compiledModelAt: vadURL),
+            vadModel: try WhisperVADModel(contentsOf: vadURL),
             segmentGenerator: SegmentGenerator(backend: backend, decoder: decoder),
             settings: pipelineSettings
         )
     }
 
-    private static func makeQwenPipeline(
-        decoding: RecognitionModel.Qwen3ASR, model: RecognitionModel, vadURL: URL
+    private static func makeGroupPipeline(
+        model: RecognitionModel, vadURL: URL, missingFile: URL?, load: () async throws -> MLXGroupRecognizer
     ) async throws -> TranscriptionPipeline {
-        if let missingFile = decoding.firstMissingFile {
+        if let missingFile {
             throw TranscriptionEngineError.missingModel(missingFile)
         }
-        let vadModel = try WhisperVADModel(compiledModelAt: vadURL)
-        let recognizer = try await QwenASRRecognizer.load(settings: decoding)
+        let vadModel = try WhisperVADModel(contentsOf: vadURL)
+        try Task.checkCancellation()
+        let recognizer = try await load()
         return TranscriptionPipeline(
             vadModel: vadModel,
             settings: .init(model: model, concurrentChunkCount: 1),
             recognizeGroup: { samples in try await recognizer.transcribe(samples) }
         )
-    }
-
-    /// Where whisper.cpp runs `model`'s encoder: Core ML when the settings
-    /// want the Neural Engine, the model's model.json allows it and the
-    /// compiled encoder is next to the weights; Metal otherwise. `nil` when
-    /// the model has no whisper.cpp weights.
-    public static func whisperCppEncoder(for model: RecognitionModel, settings: EngineSettings) -> WhisperEncoderBackend? {
-        guard let weights = model.files.whisperCpp else {
-            return nil
-        }
-        return settings.usesNeuralEngineEncoder && model.whisperCppEncoder == .coreML && hasCoreMLEncoder(weights)
-            ? .coreML : .metal
-    }
-
-    /// Whether `make coreml-encoders` put a compiled encoder next to `weights`.
-    public static func hasCoreMLEncoder(_ weights: URL) -> Bool {
-        FileManager.default.fileExists(atPath: WhisperModel.coreMLEncoderURL(forModelAt: weights).path)
     }
 
     private static func existing(_ url: URL) throws -> URL {

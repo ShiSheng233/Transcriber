@@ -51,26 +51,25 @@ final class SettingsViewModel {
         let fileManager = FileManager.default
         let catalog = library.catalog
         var statuses = catalog.models.map { model in
-            if let qwen = model.qwen3ASR {
-                let missingFile = qwen.firstMissingFile
-                let detail = missingFile.map { String(localized: "Missing Qwen3-ASR file: \($0.lastPathComponent)") } ?? model.summary
+            func mlxAudioStatus(missingFile: URL?) -> ModelStatus {
+                let detail = missingFile.map { String(localized: "Missing model file: \($0.lastPathComponent)") } ?? model.summary
                 return ModelStatus(title: model.displayName, detail: detail, isReady: missingFile == nil)
             }
-            let weights = settings.backend == .whisperCpp ? model.files.whisperCpp : model.files.mlx
+            switch model.decoding {
+            case .qwen3ASR(let decoding): return mlxAudioStatus(missingFile: decoding.firstMissingFile)
+            case .cohereTranscribe2(let decoding): return mlxAudioStatus(missingFile: decoding.firstMissingFile)
+            case .whisper: break
+            }
+            let weights = settings.backend.weights(of: model)
             let isReady = weights.map { fileManager.fileExists(atPath: $0.path) } == true
                 && fileManager.fileExists(atPath: model.files.tokenizer.path)
-            var detail = isReady
+            let detail = isReady
                 ? model.summary
                 : String(localized: "No \(settings.backend.displayName) weights in \(model.directory.lastPathComponent)/")
-            if isReady, settings.backend == .whisperCpp, model.whisperCppEncoder == .coreML, let weights {
-                detail += TranscriptionEngine.hasCoreMLEncoder(weights)
-                    ? String(localized: " · Core ML encoder")
-                    : String(localized: " · Core ML encoder not converted")
-            }
             return ModelStatus(title: model.displayName, detail: detail, isReady: isReady)
         }
         for vadModel in Set(catalog.models.map(\.vadModelName)).sorted() {
-            let path = "vad/\(vadModel).mlmodelc"
+            let path = "vad/\(vadModel).onnx"
             statuses.append(ModelStatus(
                 title: String(localized: "Voice activity detection"),
                 detail: path,
@@ -100,36 +99,21 @@ final class SettingsViewModel {
         library.reload()
     }
 
-
-
-    /// What the Engine pop-up offers: whisper.cpp with or without the
-    /// Neural Engine encoder, or MLX.
-    enum EngineChoice: CaseIterable {
-        case whisperCppMetal
-        case whisperCppNeuralEngine
-        case mlx
+    static let cohereLanguages = AppSettings.CohereLanguage.allCases.map { language in
+        let title = switch language {
+        case .modelDefault: String(localized: "Model Default")
+        case .automatic: String(localized: "Automatic")
+        default: Locale.current.localizedString(forLanguageCode: language.rawValue) ?? language.rawValue
+        }
+        return (choice: language, title: title)
     }
 
-    var engineChoice: EngineChoice {
-        switch settings.backend {
-        case .mlx: .mlx
-        case .whisperCpp: settings.usesNeuralEngineEncoder ? .whisperCppNeuralEngine : .whisperCppMetal
-        }
+    func setCohereLanguage(_ language: AppSettings.CohereLanguage) {
+        library.setCohereLanguage(language)
     }
 
-    func setEngine(_ choice: EngineChoice) {
-        store.update { settings in
-            switch choice {
-            case .whisperCppMetal:
-                settings.backend = .whisperCpp
-                settings.usesNeuralEngineEncoder = false
-            case .whisperCppNeuralEngine:
-                settings.backend = .whisperCpp
-                settings.usesNeuralEngineEncoder = true
-            case .mlx:
-                settings.backend = .mlx
-            }
-        }
+    func setEngine(_ backend: EngineSettings.Backend) {
+        store.update { $0.backend = backend }
     }
 
     func setConcurrentChunkCount(_ count: Int) {

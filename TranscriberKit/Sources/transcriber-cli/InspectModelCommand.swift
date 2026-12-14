@@ -14,15 +14,11 @@ struct InspectModelCommand: ParsableCommand {
     @Flag(help: "Load on the CPU instead of the Metal GPU.")
     var cpu = false
 
-    @Flag(help: "Run the encoder through the Core ML model next to the ggml file.")
-    var coreML = false
-
     func run() throws {
         let modelURL = URL(fileURLWithPath: modelPath)
         let loadStart = ContinuousClock.now
         let model = try WhisperModel(
             contentsOf: modelURL,
-            encoderBackend: coreML ? .coreML : .metal,
             usesGPU: !cpu
         )
         let loadDuration = ContinuousClock.now - loadStart
@@ -35,7 +31,7 @@ struct InspectModelCommand: ParsableCommand {
             encoder layers: \(info.encoderLayerCount)
             decoder layers: \(info.decoderLayerCount)
             multilingual:   \(info.isMultilingual)
-            encoder:        \(model.encoderBackend)
+            device:         \(cpu ? "CPU" : "Metal")
             load time:      \(loadDuration)
             """)
     }

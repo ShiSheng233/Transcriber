@@ -24,11 +24,6 @@ public enum WhisperRuntime {
                 return
             }
             let message = String(cString: text)
-            // With the Core ML encoder off, every decoder state reports that it
-            // found no Core ML model before falling back to Metal: expected.
-            if message.contains("Core ML model") {
-                return
-            }
             FileHandle.standardError.write(Data(message.utf8))
         }
         ggml_log_set(callback, nil)

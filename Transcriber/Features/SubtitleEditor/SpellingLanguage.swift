@@ -15,18 +15,15 @@ enum SpellingLanguage {
         let wentThroughLanguageModel = !job.linesBeforeLanguageModel.isEmpty
         switch job.kind {
         case .transcription(let model):
-            switch model.decoding {
-            case .qwen3ASR(let decoding):
-                if model.llmMode == .translate, wentThroughLanguageModel {
-                    return code(forLanguageName: targetLanguage)
-                }
-                return decoding.languageCode
-            case .whisper(let decoding):
-                return ofTranscript(
-                    task: decoding.task, languageCode: decoding.languageCode, llmMode: model.llmMode,
-                    translatedInto: wentThroughLanguageModel ? targetLanguage : nil
-                )
+            let (task, languageCode): (TranscriptionTask, String) = switch model.decoding {
+            case .qwen3ASR(let decoding): (.transcribe, decoding.languageCode)
+            case .cohereTranscribe2(let decoding): (.transcribe, decoding.languageCode)
+            case .whisper(let decoding): (decoding.task, decoding.languageCode)
             }
+            return ofTranscript(
+                task: task, languageCode: languageCode, llmMode: model.llmMode,
+                translatedInto: wentThroughLanguageModel ? targetLanguage : nil
+            )
         case .subtitleTranslation:
             return wentThroughLanguageModel ? code(forLanguageName: targetLanguage) : nil
         case .subtitleEditing:
@@ -43,7 +40,7 @@ enum SpellingLanguage {
             return code(forLanguageName: targetLanguage)
         }
         switch task {
-        case .transcribe: return languageCode
+        case .transcribe: return languageCode == "auto" ? nil : languageCode
         case .translate: return llmMode == .polish ? polishedLanguage : nil
         }
     }

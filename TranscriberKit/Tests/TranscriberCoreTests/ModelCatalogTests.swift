@@ -40,7 +40,6 @@ struct ModelCatalogTests {
             {
               "id": "custom", "name": "Custom", "language": "en", "task": "transcribe", "llm_mode": "polish",
               "files": { "mlx": "" },
-              "whisper_cpp": { "encoder": "coreml" },
               "decoding": { "temperatures": [0.0], "repetition_penalty": 1.1, "max_initial_timestamp": 0.5 },
               "vad": { "threshold": 0.4, "speech_pad_ms": 100 },
               "chunking": { "enabled": false },
@@ -66,8 +65,59 @@ struct ModelCatalogTests {
         #expect(!model.chunking.isEnabled)
         #expect(model.merge.maximumGap == AudioTime(milliseconds: 300))
         #expect(model.files.mlx == nil)
-        #expect(model.whisperCppEncoder == .coreML)
         #expect(model.llmMode == .polish)
+    }
+
+    @Test func cohereTranscribesInTheRequestedLanguageAndModeWithoutWhisperFiles() throws {
+        let folder = try makeModelsFolder([
+            "custom": """
+            {
+              "id": "custom", "name": "Custom", "language": "fr", "llm_mode": "translate",
+              "files": { "cohere_transcribe_2": "weights" },
+              "decoding": { "transcript_mode": "verbatim", "max_new_tokens": 256 }
+            }
+            """,
+        ])
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let model = try #require(ModelCatalog.scan(folder).model(withID: "custom"))
+        let settings = try #require(model.cohereTranscribe2)
+        #expect(settings.languageCode == "fr")
+        #expect(settings.transcriptMode == .verbatim)
+        #expect(settings.maximumGeneratedTokenCount == 256)
+        #expect(model.segmentation.mode == .vadGroups)
+        #expect(model.files.whisperCpp == nil && model.files.mlx == nil)
+
+        let weights = folder.appendingPathComponent("custom/weights", isDirectory: true)
+        try FileManager.default.createDirectory(at: weights, withIntermediateDirectories: false)
+        for name in ["model.safetensors", "config.json", "tokenizer.json"] {
+            try Data().write(to: weights.appendingPathComponent(name))
+        }
+        #expect(settings.firstMissingFile?.lastPathComponent == "tokenizer_config.json")
+        try Data().write(to: weights.appendingPathComponent("tokenizer_config.json"))
+        #expect(settings.firstMissingFile == nil)
+    }
+
+    @Test func rejectsAmbiguousRecognizersAndUnknownCohereTranscriptModes() throws {
+        let folder = try makeModelsFolder([
+            "ambiguous": """
+            {
+              "id": "ambiguous", "name": "Ambiguous", "language": "ja", "llm_mode": "translate",
+              "files": { "qwen3_asr": "qwen", "cohere_transcribe_2": "cohere" }
+            }
+            """,
+            "invalid": """
+            {
+              "id": "invalid", "name": "Invalid", "language": "auto", "llm_mode": "translate",
+              "files": { "cohere_transcribe_2": "cohere" }, "decoding": { "transcript_mode": "unknown" }
+            }
+            """,
+        ])
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let catalog = ModelCatalog.scan(folder)
+        #expect(catalog.models.isEmpty)
+        #expect(catalog.problems.map { $0.configurationURL.deletingLastPathComponent().lastPathComponent } == ["ambiguous", "invalid"])
     }
 
     @Test func reportsUnreadableConfigurations() throws {
@@ -112,5 +162,16 @@ struct ModelCatalogTests {
         #expect(qwen.llmMode == .translate)
         #expect(qwen.files.whisperCpp == nil && qwen.files.mlx == nil)
         #expect(qwen.segmentation.mode == .vadGroups)
+        let cohere = try #require(catalog.model(withID: "cohere-transcribe-2.0-bf16"))
+        let cohereDecoding = try #require(cohere.cohereTranscribe2)
+        #expect(cohereDecoding.directory.lastPathComponent == "cohere-transcribe-2")
+        #expect(cohereDecoding.languageCode == "auto")
+        #expect(cohereDecoding.transcriptMode == .clean)
+        #expect(cohereDecoding.maximumGeneratedTokenCount == 1024)
+        #expect(cohere.llmMode == .translate)
+        #expect(cohere.segmentation.mode == .vadGroups)
+        #expect(cohere.segmentation.groupMaximumDuration == AudioTime(seconds: 6))
+        #expect(cohere.vad.maximumSpeechDuration == cohere.segmentation.groupMaximumDuration)
+        #expect(!cohere.merge.isEnabled)
     }
 }

@@ -14,15 +14,19 @@ struct ModelsCommand: ParsableCommand {
     func run() throws {
         let catalog = ModelCatalog.scan(URL(fileURLWithPath: modelsDirectory))
         for model in catalog.models {
-            let fileManager = FileManager.default
-            let hasQwenWeights = model.qwen3ASR.map { $0.firstMissingFile == nil } ?? false
-            let installedEngines: [String?] = [
-                model.files.whisperCpp.flatMap { fileManager.fileExists(atPath: $0.path) ? "whisper.cpp" : nil },
-                model.files.mlx.flatMap { fileManager.fileExists(atPath: $0.path) ? "MLX" : nil },
-                hasQwenWeights ? "Qwen3-ASR (MLX)" : nil,
-            ]
-            let engines = installedEngines.compactMap { $0 }
-            let engineList = engines.isEmpty ? "no weights" : engines.joined(separator: ", ")
+            let engineList: String
+            switch model.decoding {
+            case .qwen3ASR(let settings):
+                engineList = settings.firstMissingFile == nil ? "Qwen3-ASR (MLX)" : "no weights"
+            case .cohereTranscribe2(let settings):
+                engineList = settings.firstMissingFile == nil ? "Cohere Transcribe 2 (MLX)" : "no weights"
+            case .whisper:
+                let fileManager = FileManager.default
+                var engines: [String] = []
+                if let weights = model.files.whisperCpp, fileManager.fileExists(atPath: weights.path) { engines.append("whisper.cpp") }
+                if let weights = model.files.mlx, fileManager.fileExists(atPath: weights.path) { engines.append("MLX") }
+                engineList = engines.isEmpty ? "no weights" : engines.joined(separator: ", ")
+            }
             print("\(model.id)\t\(model.displayName) — \(model.summary) [\(engineList)]")
         }
         for problem in catalog.problems {

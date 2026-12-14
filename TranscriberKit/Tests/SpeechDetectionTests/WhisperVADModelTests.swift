@@ -1,27 +1,23 @@
-import CoreML
 import Foundation
 import Testing
 @testable import SpeechDetection
 
-/// Compares our log-mel + Core ML VAD with the original log-mel + ONNX Runtime
-/// (fixture from Tools/parity/make_vad_fixture.py). Needs the converted model
+/// Compares our log-mel + VAD with the original Python pipeline's probabilities
+/// (fixture from Tools/parity/make_vad_fixture.py). Needs the ONNX model
 /// from `make vad-model`, so it is skipped when Models/ is empty.
 struct WhisperVADModelTests {
-    private static let packageURL = URL(fileURLWithPath: #filePath)
+    private static let modelURL = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()  // SpeechDetectionTests
         .deletingLastPathComponent()  // Tests
         .deletingLastPathComponent()  // TranscriberKit
         .deletingLastPathComponent()  // repository root
-        .appendingPathComponent("Models/vad/whisper-vad-asmr.mlpackage")
+        .appendingPathComponent("Models/vad/whisper-vad-asmr.onnx")
 
-    /// Same bound the conversion script enforces for Core ML vs ONNX.
     private static let maximumProbabilityError: Float = 0.01
 
-    @Test(.enabled(if: FileManager.default.fileExists(atPath: packageURL.path)))
-    func matchesOnnxRuntimeProbabilities() async throws {
-        let compiledURL = try await MLModel.compileModel(at: Self.packageURL)
-        defer { try? FileManager.default.removeItem(at: compiledURL) }
-        let model = try WhisperVADModel(compiledModelAt: compiledURL)
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: modelURL.path)))
+    func matchesOnnxRuntimeProbabilities() throws {
+        let model = try WhisperVADModel(contentsOf: Self.modelURL)
 
         let samples = try Self.loadFloats("speech-samples")
         let expected = try Self.loadFloats("speech-probabilities")

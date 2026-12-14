@@ -18,11 +18,7 @@ DOWNLOAD := curl -fL --retry 20 --retry-all-errors --retry-delay 5 -C -
 verify_sha256 = echo "$(1)  $(2)" | shasum -a 256 -c -
 
 # whisper.cpp ------------------------------------------------------------------
-#
-# Built ourselves instead of using the official xcframework, because the
-# official build enables Core ML without WHISPER_COREML_ALLOW_FALLBACK, so
-# decoding fails whenever no Core ML encoder sits next to the model. Here the
-# encoder uses Core ML when an .mlmodelc is present and Metal otherwise.
+# Build the CPU and Metal backends for Apple Silicon.
 
 WHISPER_VERSION     := v1.9.5
 DEPLOYMENT_TARGET   := 15.0
@@ -39,16 +35,15 @@ WHISPER_CMAKE_FLAGS := \
 	-DWHISPER_BUILD_EXAMPLES=OFF \
 	-DWHISPER_BUILD_TESTS=OFF \
 	-DWHISPER_BUILD_SERVER=OFF \
-	-DWHISPER_COREML=ON \
-	-DWHISPER_COREML_ALLOW_FALLBACK=ON \
+	-DWHISPER_COREML=OFF \
 	-DGGML_METAL=ON \
 	-DGGML_METAL_EMBED_LIBRARY=ON \
 	-DGGML_METAL_USE_BF16=ON \
 	-DGGML_NATIVE=OFF \
 	-DGGML_OPENMP=OFF
 
-.PHONY: FORCE help whisper-xcframework ffmpeg-xcframeworks whisper-models whisper-models-q8_0 mlx-models coreml-encoders vad-model parity-fixtures baseline-a ours parity-report build test test-app clean-tools release release-archive release-export release-notarize release-cask release-publish
-.PHONY: qwen-asr-models
+.PHONY: FORCE help whisper-xcframework ffmpeg-xcframeworks whisper-models whisper-models-q8_0 mlx-models vad-model parity-fixtures baseline-a ours parity-report build test test-app clean-tools release release-archive release-export release-notarize release-cask release-publish
+.PHONY: qwen-asr-models cohere-transcribe-models
 
 help:
 	@echo "make whisper-xcframework  Build whisper.cpp $(WHISPER_VERSION) into $(WHISPER_XCFRAMEWORK)"
@@ -57,8 +52,8 @@ help:
 	@echo "make whisper-models-q8_0  Optional: q8_0 variants (not built by default)"
 	@echo "make mlx-models           Convert the Whisper models to MLX (original precision) into $(MODELS_DIR)/<model>/mlx"
 	@echo "make qwen-asr-models      Download the Qwen3-ASR Japanese anime and galgame model (BF16)"
-	@echo "make coreml-encoders      Convert $(COREML_ENCODER_MODELS)'s encoder to Core ML (Neural Engine) next to its ggml.bin"
-	@echo "make vad-model            Convert the ASMR VAD to Core ML into $(MODELS_DIR)/vad"
+	@echo "make cohere-transcribe-models  Download Cohere Transcribe 2.0 (MLX BF16)"
+	@echo "make vad-model            Download the ASMR VAD ONNX model into $(MODELS_DIR)/vad"
 	@echo "make parity-fixtures      Regenerate test fixtures from the original Python pipeline"
 	@echo "make baseline-a           Run the original Python pipeline on $(PARITY_MEDIA) into $(BASELINE_A_DIR)"
 	@echo "make ours                 Run our pipeline on $(PARITY_MEDIA) into $(OURS_DIR)"
@@ -79,6 +74,7 @@ $(WHISPER_SOURCE):
 # make an existing xcframework look out of date.
 $(WHISPER_XCFRAMEWORK): Tools/whisper-cpp/module.modulemap
 	$(MAKE) $(WHISPER_SOURCE)
+	rm -rf $(WHISPER_BUILD)
 	$(CMAKE) -S $(WHISPER_SOURCE) -B $(WHISPER_BUILD) $(WHISPER_CMAKE_FLAGS)
 	$(CMAKE) --build $(WHISPER_BUILD) --config Release -j $(NCPU)
 	rm -rf $(WHISPER_STAGING)
@@ -180,7 +176,7 @@ $(foreach library,$(FFMPEG_LIBRARIES),$(eval $(call ffmpeg_framework,$(library))
 # ChickenRice was trained and published in bfloat16, whisper-ja-1.5B in float16.
 # whisper-models-q8_0 builds optional
 # quantized variants with whisper.cpp's quantize tool and is not part of the
-# default build. A -q8_0 file shares its Core ML encoder name with the f16 file.
+# default build.
 #
 # Every model lives in its own folder, $(MODELS_DIR)/<model>/, next to its
 # model.json (copied from ModelConfigurations/), which is all the app needs to
@@ -267,30 +263,6 @@ whisper-models: $(call MODEL_FILES,model.json ggml.bin tokenizer.json)
 
 whisper-models-q8_0: $(call MODEL_FILES,ggml-q8_0.bin)
 
-# Core ML encoders -------------------------------------------------------------
-#
-# The audio encoder as a float16 Core ML model, which whisper.cpp runs on the
-# Neural Engine instead of Metal when the model's model.json asks for it
-# (whisper_cpp_encoder: coreml). Only for models whose recognition was
-# measured to stay the same (docs/ARCHITECTURE.md §5.4); ChickenRice loses
-# accuracy in float16.
-
-COREML_ENCODER_MODELS    := whisper-ja-1.5b
-COREML_ENCODER_CONVERTER := Tools/model-conversion/convert_whisper_encoder_to_coreml.py
-COREML_BUILD             := $(TOOLS_DIR)/coreml
-
-# whisper.cpp looks for <ggml file stem>-encoder.mlmodelc next to the weights.
-# The package is compiled here and only the compiled model kept.
-$(MODELS_DIR)/%/ggml-encoder.mlmodelc: $(COREML_ENCODER_CONVERTER)
-	$(MAKE) $(DOWNLOADS_DIR)/$*/config.json $(DOWNLOADS_DIR)/$*/model.safetensors
-	uv run --script $(COREML_ENCODER_CONVERTER) $(DOWNLOADS_DIR)/$* $(COREML_BUILD)/$*/ggml-encoder.mlpackage \
-		| tee $(MODELS_DIR)/$*/coreml-encoder-report.json
-	rm -rf $@
-	xcrun coremlcompiler compile $(COREML_BUILD)/$*/ggml-encoder.mlpackage $(@D) >/dev/null
-	rm -rf $(COREML_BUILD)/$*
-
-coreml-encoders: $(foreach model,$(COREML_ENCODER_MODELS),$(MODELS_DIR)/$(model)/ggml-encoder.mlmodelc)
-
 # MLX models -------------------------------------------------------------------
 #
 # Converted with mlx-whisper's own convert() (hf_to_pt path) at a pinned
@@ -363,17 +335,11 @@ $(COHERE_DIRECTORY)/model.json: $(MODEL_CONFIGURATIONS)/$(COHERE_MODEL).json | $
 cohere-transcribe-models: $(COHERE_DIRECTORY)/model.json
 
 # VAD model --------------------------------------------------------------------
-#
-# TransWithAI's ASMR VAD ships only as ONNX; convert_vad_to_coreml.py goes
-# ONNX -> PyTorch -> Core ML and fails if the result drifts from ONNX Runtime.
 
 VAD_REPO        := TransWithAI/Whisper-Vad-EncDec-ASMR-onnx
 VAD_REVISION    := 6ac29e2cbf2f4f8e9b639861766a8639dd666e9c
 VAD_SHA256      := cd47513515766d57f740e3094440dbbca9ab87e026b9cf21540d7ad588c0e047
-VAD_ONNX        := $(DOWNLOADS_DIR)/whisper-vad-asmr/model.onnx
-VAD_CONVERTER   := Tools/model-conversion/convert_vad_to_coreml.py
-VAD_MLPACKAGE   := $(MODELS_DIR)/vad/whisper-vad-asmr.mlpackage
-VAD_MLMODELC    := $(MODELS_DIR)/vad/whisper-vad-asmr.mlmodelc
+VAD_ONNX        := $(MODELS_DIR)/vad/whisper-vad-asmr.onnx
 
 $(VAD_ONNX):
 	mkdir -p $(@D)
@@ -381,16 +347,7 @@ $(VAD_ONNX):
 	$(call verify_sha256,$(VAD_SHA256),$@.partial)
 	mv $@.partial $@
 
-$(VAD_MLPACKAGE): $(VAD_CONVERTER) $(VAD_ONNX)
-	mkdir -p $(@D)
-	uv run --script $(VAD_CONVERTER) $(VAD_ONNX) $@ | tee $(MODELS_DIR)/vad/conversion-report.json
-
-# Compiled once here for development; the app compiles the package on the user's Mac.
-$(VAD_MLMODELC): $(VAD_MLPACKAGE)
-	rm -rf $@
-	xcrun coremlcompiler compile $< $(@D) >/dev/null
-
-vad-model: $(VAD_MLMODELC)
+vad-model: $(VAD_ONNX)
 
 # Parity fixtures --------------------------------------------------------------
 #

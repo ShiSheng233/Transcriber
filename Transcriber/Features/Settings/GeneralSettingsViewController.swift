@@ -1,6 +1,5 @@
 import AppKit
 import JobQueue
-import TranscriberCore
 
 final class GeneralSettingsViewController: SettingsPaneViewController {
     /// Doubling stops: the slider moves by index, one tick per choice.
@@ -8,9 +7,8 @@ final class GeneralSettingsViewController: SettingsPaneViewController {
     /// Wide enough for "32" so the slider doesn't shift as the value changes.
     private static let concurrencyLabelWidth: CGFloat = 24
 
-    /// In `SettingsViewModel.EngineChoice.allCases` order.
     private lazy var backendPopUp = SettingsForm.popUp(
-        ["whisper.cpp (Metal)", "whisper.cpp (Core ML)", "MLX"],
+        EngineSettings.Backend.allCases.map(\.displayName),
         target: self, action: #selector(backendChanged(_:))
     )
     private lazy var concurrencySlider: NSSlider = {
@@ -44,13 +42,13 @@ final class GeneralSettingsViewController: SettingsPaneViewController {
             SettingsForm.section(String(localized: "Performance"), rows: [
                 SettingsForm.row(String(localized: "Engine"), control: backendPopUp),
                 SettingsForm.row(String(localized: "Chunks at once"), description: String(localized: "4 is fastest on most Macs"), control: concurrencyControl),
-            ], footer: String(localized: "whisper.cpp translates faster; MLX transcribes faster and uses less memory. Core ML runs the encoder on the Neural Engine for models converted for it, leaving the GPU to decoding; other models use Metal.")),
+            ], footer: String(localized: "Whisper models use the selected engine. Qwen3-ASR and Cohere Transcribe 2 always use MLX.")),
         ])
     }
 
     override func render() {
         let settings = viewModel.settings
-        backendPopUp.selectItem(at: SettingsViewModel.EngineChoice.allCases.firstIndex(of: viewModel.engineChoice) ?? 0)
+        backendPopUp.selectItem(at: EngineSettings.Backend.allCases.firstIndex(of: settings.backend) ?? 0)
         // A stored count between stops shows at the nearest stop below it.
         let index = Self.concurrencyChoices.lastIndex { $0 <= settings.concurrentChunkCount } ?? 0
         concurrencySlider.integerValue = index
@@ -58,7 +56,7 @@ final class GeneralSettingsViewController: SettingsPaneViewController {
     }
 
     @objc private func backendChanged(_ sender: NSPopUpButton) {
-        let choices = SettingsViewModel.EngineChoice.allCases
+        let choices = EngineSettings.Backend.allCases
         guard choices.indices.contains(sender.indexOfSelectedItem) else {
             return
         }

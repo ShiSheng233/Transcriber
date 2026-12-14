@@ -134,6 +134,11 @@ struct SpellingLanguageTests {
         #expect(SpellingLanguage.ofTranscript(task: .translate, languageCode: "ja", llmMode: .polish, translatedInto: "English") == "zh")
     }
 
+    @Test func automaticallyDetectedSpeechHasNoFixedDictionaryUntilTranslated() {
+        #expect(SpellingLanguage.ofTranscript(task: .transcribe, languageCode: "auto", llmMode: .translate, translatedInto: nil) == nil)
+        #expect(SpellingLanguage.ofTranscript(task: .transcribe, languageCode: "auto", llmMode: .translate, translatedInto: "English") == "en")
+    }
+
     @Test func subtitleFilesAreInTheTargetLanguageOnlyOnceTranslated() {
         let url = URL(filePath: "/nonexistent/TranscriberTests/film.srt")
         var translation = Job(subtitlesAt: url, mediaURL: nil, lines: TestLines.three)

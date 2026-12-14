@@ -23,9 +23,7 @@ struct StubChat: StructuredChatCompleting {
     }
 }
 
-/// Every suite that loads a real model, one at a time: several pipelines at
-/// once (each with its chunks in parallel) can starve the GPU until Core ML's
-/// VAD stops making progress. The app runs one recognition at a time.
+/// Real model suites share the GPU and run one recognition at a time like the app.
 @Suite(.serialized) enum RealModelSuites {}
 
 /// Runs a real job through the queue (engine, pipeline, file writer).
