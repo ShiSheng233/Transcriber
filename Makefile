@@ -494,7 +494,7 @@ clean-tools:
 # an app bundle that a command-line build made in Xcode's DerivedData.
 
 RELEASE_DIR      := build
-RELEASE_VERSION   = $(shell sed -n 's/.*MARKETING_VERSION = \(.*\);/\1/p' Transcriber.xcodeproj/project.pbxproj | sort -u)
+RELEASE_VERSION   = $(shell sed -n 's/.*"MARKETING_VERSION": "\([^"]*\)".*/\1/p' Transcriber.xcodeproj/project.xcproj | sort -u)
 RELEASE_ARCHIVE  := $(RELEASE_DIR)/Transcriber.xcarchive
 RELEASE_APP      := $(RELEASE_DIR)/export/Transcriber.app
 RELEASE_ZIP       = $(RELEASE_DIR)/Transcriber-$(RELEASE_VERSION).zip
