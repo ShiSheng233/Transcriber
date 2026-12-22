@@ -34,6 +34,38 @@ struct SubtitleEditorTimingTests {
         #expect(editor.lines[1].end == ms(3_500))
     }
 
+    @Test func shiftingToPlaybackPreservesExactSplitTimes() {
+        let editor = TestLines.editor()
+        editor.select([0])
+        editor.split(atCharacter: 1)
+        let duration = editor.lines[1].end - editor.lines[1].start
+        let position = AudioTime(samples: 8_001)
+        editor.playbackTimeChanged(to: position, isPlaying: false)
+        editor.shiftToPlayback()
+        #expect(editor.activeLine?.start == position)
+        #expect(editor.activeLine?.end == position + duration)
+    }
+
+    @Test func shiftingAllLinesTracksTheSelectedLineThroughSorting() {
+        let editor = TestLines.editor(Array(TestLines.three.reversed()))
+        editor.select([0])
+        editor.shift(by: ms(500), changing: .both, scope: .allLines)
+        #expect(editor.selection == [2])
+        #expect(editor.activeLine?.text == "three")
+    }
+
+    @Test func unchangedTimesLeaveRedoAndTheSavedStateAlone() {
+        let editor = TestLines.editor(undoManager: undoManager)
+        editor.select([0])
+        undoManager.step { editor.setText("changed") }
+        undoManager.undo()
+        var edits = 0
+        editor.onChange = { _ in edits += 1 }
+        undoManager.step { editor.makeContinuous(changing: .start) }
+        #expect(edits == 0)
+        #expect(undoManager.canRedo)
+    }
+
     @Test func makeContinuousStartsWhereThePreviousLineEnds() {
         let editor = TestLines.editor()
         editor.select([1])
@@ -66,6 +98,30 @@ struct SubtitleEditorTimingTests {
         #expect(editor.displayedLines == TestLines.three)
         editor.commitTimingPreview(actionName: "Shift Times")
         #expect(editor.lines == TestLines.three)
+    }
+
+    @Test func aDragAcrossOtherLinesKeepsTheGrabbedLineActiveUntilRelease() {
+        let editor = TestLines.editor(undoManager: undoManager)
+        editor.select([0])
+        editor.previewShift(by: ms(3_100))
+        #expect(editor.activeLine == TestLines.line(3_100, 4_100, "one"))
+        editor.playbackTimeChanged(to: ms(4_100), isPlaying: true)
+        editor.previewShift(by: ms(3_200))
+        undoManager.step { editor.commitTimingPreview(actionName: "Shift Times") }
+        #expect(editor.selection == [1])
+        #expect(editor.activeLine == TestLines.line(3_200, 4_200, "one"))
+        undoManager.undo()
+        #expect(editor.selection == [0])
+        #expect(editor.lines == TestLines.three)
+    }
+
+    @Test func emptyPlaybackRangesNeverStartUnboundedPlayback() {
+        let editor = TestLines.editor()
+        editor.select([0])
+        #expect(editor.playbackRange(.beforeStart) == nil)
+        editor.insertBefore()
+        #expect(editor.playbackRange(.activeLine) == nil)
+        #expect(editor.playbackRange(.selection) == nil)
     }
 
     @Test func playbackAroundTheEdgesStaysInsideTheAudioAndTheLine() {

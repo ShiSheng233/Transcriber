@@ -8,7 +8,8 @@ extension SubtitleEditorViewModel {
     /// - Parameter glossaryTerms: both sides of the glossary's entries,
     ///   whose spelling is the one to keep.
     func termVariantGroups(glossaryTerms: [String]) -> [TermVariants.Group] {
-        TermVariants.groups(in: lines.map(\.text), glossaryTerms: glossaryTerms)
+        consistencyGlossaryTerms = glossaryTerms
+        return TermVariants.groups(in: lines.map(\.text), glossaryTerms: glossaryTerms)
     }
 
     /// Writes every chosen term the one way given, as one undo step.
@@ -17,11 +18,12 @@ extension SubtitleEditorViewModel {
     @discardableResult
     func unifySpellings(_ spellings: [String: String]) -> Int {
         guard isEditable, !spellings.isEmpty else { return 0 }
-        let texts = TermVariants.unifying(lines.map(\.text), to: spellings)
+        let texts = TermVariants.unifying(lines.map(\.text), to: spellings, glossaryTerms: consistencyGlossaryTerms)
         var updated = lines
         var changed = 0
         for index in updated.indices where updated[index].text != texts[index] {
             updated[index].text = texts[index]
+            updated[index].confidence = nil
             changed += 1
         }
         if changed > 0 {

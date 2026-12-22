@@ -62,6 +62,15 @@ struct SubtitleEditorSelectionTests {
         #expect(editor.lines[0].text == "$1")
     }
 
+    @Test func replaceAllKeepsConfidenceOnUntouchedLines() {
+        let editor = TestLines.editor(Self.mixed, undoManager: undoManager)
+        undoManager.step { editor.replaceAll("Hello", with: "Hi", options: .init(matchesCase: true)) }
+        #expect(editor.lines(matching: [.doubtful], requiresAll: true) == [0])
+        #expect(editor.lines[2].confidence == nil)
+        undoManager.undo()
+        #expect(editor.lines == Self.mixed)
+    }
+
     @Test func originalsFollowTheLinesThroughAJoin() {
         let originals = [TestLines.line(0, 1_000, "いち"), TestLines.line(2_000, 3_000, "に"), TestLines.line(4_000, 5_000, "さん")]
         let editor = TestLines.editor(originals: originals)
@@ -96,6 +105,37 @@ struct SubtitleEditorSelectionTests {
         // A stale snapshot from the queue does not undo the edit.
         editor.follow(TestLines.three, isEditable: true)
         #expect(editor.lines[0].text == "edited")
+    }
+
+    @Test func restartingTheShownJobDiscardsUndoAndPendingDrags() {
+        let editor = TestLines.editor(undoManager: undoManager)
+        editor.select([0])
+        undoManager.step { editor.setText("saved edit") }
+        editor.previewShift(by: AudioTime(seconds: 1))
+        editor.follow([], isEditable: false)
+        #expect(editor.displayedLines.isEmpty)
+        #expect(editor.selection.isEmpty)
+        #expect(!undoManager.canUndo)
+        editor.commitTimingPreview(actionName: "Shift Times")
+        #expect(editor.lines.isEmpty)
+        editor.follow(Self.mixed, isEditable: true)
+        #expect(editor.lines == Self.mixed)
+        #expect(!undoManager.canUndo)
+    }
+
+    @Test func lateLanguageModelRepliesKeepManualEditsAndApplyOtherAnswers() {
+        let editor = TestLines.editor(undoManager: undoManager)
+        editor.select([0])
+        undoManager.step { editor.setText("manual") }
+        var answered = TestLines.three
+        answered[0].text = "uno"
+        answered[1].text = "dos"
+        undoManager.step { editor.applyRetranslation(answered, sentLines: TestLines.three) }
+        #expect(editor.lines.map(\.text) == ["manual", "dos", "three"])
+        undoManager.undo()
+        #expect(editor.lines.map(\.text) == ["manual", "two", "three"])
+        undoManager.step { editor.applyProofreading(answered, sentLines: TestLines.three) }
+        #expect(editor.lines.map(\.text) == ["manual", "dos", "three"])
     }
 
     @Test func retranslationLeavesLinesRetimedMeanwhileAlone() {

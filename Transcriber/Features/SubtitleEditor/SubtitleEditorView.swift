@@ -24,6 +24,7 @@ final class SubtitleEditorView: NSView {
     private static let rowHeightWithSource: CGFloat = 40
 
     let actionBar = SubtitleEditorActionBar()
+    let findBar: FindReplaceBar
     private var actionBarSeparator = NSBox()
     private let tableView = SubtitleGridTableView()
     private let sourceLabel = NSTextField(wrappingLabelWithString: "")
@@ -32,14 +33,27 @@ final class SubtitleEditorView: NSView {
     private let durationLabel = NSTextField(labelWithString: "")
     private let characterCountLabel = NSTextField(labelWithString: "")
     private let textView = SubtitleTextView()
+    /// In the empty edit box while no line is selected.
+    private let textHint = NSTextField(labelWithString: String(localized: "Select a line to edit it"))
     private var displayedRows: [SubtitleEditorViewModel.Row] = []
     private var displayedActiveIndex: Int?
+    /// The active line's times as shown, to tell a typed time from one that
+    /// was only focused (the field shows centiseconds; the line has more).
+    private var displayedTimes: [ObjectIdentifier: String] = [:]
+    /// The time field being typed in; until then it follows the active line.
+    private var editedTimeField: NSTextField?
     private var isApplyingSelection = false
     private var binder: ObservationBinder?
+    /// Over the grid while it is empty: what will show there, or why nothing does.
+    private let placeholderLabel = NSTextField(labelWithString: "")
 
     init(viewModel: SubtitleEditorViewModel) {
         self.viewModel = viewModel
+        findBar = FindReplaceBar(editor: viewModel)
         super.init(frame: .zero)
+        findBar.isHidden = true
+        findBar.onClose = { [weak self] in self?.hideFindBar() }
+        findBar.onFound = { [weak self] index in self?.onUserSelectedLine(index) }
         buildGrid()
         let editBox = buildEditBox()
         let gridScroll = NSScrollView()
@@ -48,7 +62,7 @@ final class SubtitleEditorView: NSView {
         gridScroll.autohidesScrollers = true
 
         actionBarSeparator = Self.separator()
-        let column = NSStackView(views: [actionBar, actionBarSeparator, editBox, gridScroll])
+        let column = NSStackView(views: [actionBar, actionBarSeparator, editBox, findBar, gridScroll])
         column.orientation = .vertical
         column.spacing = 0
         column.distribution = .fill
@@ -61,7 +75,17 @@ final class SubtitleEditorView: NSView {
         gridScroll.setContentHuggingPriority(.defaultLow, for: .vertical)
         gridScroll.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         addSubview(column)
+        placeholderLabel.textColor = .secondaryLabelColor
+        placeholderLabel.alignment = .center
+        placeholderLabel.lineBreakMode = .byTruncatingTail
+        placeholderLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(placeholderLabel)
         NSLayoutConstraint.activate([
+            placeholderLabel.centerXAnchor.constraint(equalTo: gridScroll.centerXAnchor),
+            // Between the header row and the bottom, whatever shows above the grid.
+            placeholderLabel.centerYAnchor.constraint(equalTo: gridScroll.centerYAnchor, constant: 14),
+            placeholderLabel.widthAnchor.constraint(lessThanOrEqualTo: gridScroll.widthAnchor, constant: -40),
             column.topAnchor.constraint(equalTo: topAnchor),
             column.leadingAnchor.constraint(equalTo: leadingAnchor),
             column.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -81,10 +105,30 @@ final class SubtitleEditorView: NSView {
         viewModel.undoManager = window?.undoManager
     }
 
+    /// `nil` once there are lines.
+    func setPlaceholder(_ text: String?) {
+        placeholderLabel.stringValue = text ?? ""
+        placeholderLabel.isHidden = text == nil
+        // Stripes behind the text would strike it through.
+        tableView.usesAlternatingRowBackgroundColors = text == nil
+    }
+
     /// The action bar is shown from the window toolbar, like the player.
     func setActionBarVisible(_ isVisible: Bool) {
         actionBar.isHidden = !isVisible
         actionBarSeparator.isHidden = !isVisible
+    }
+
+    func showFindBar() {
+        findBar.isHidden = false
+        findBar.refresh()
+        layoutSubtreeIfNeeded()
+        findBar.focus()
+    }
+
+    private func hideFindBar() {
+        findBar.isHidden = true
+        window?.makeFirstResponder(tableView)
     }
 
     private static func separator() -> NSBox {
@@ -112,6 +156,8 @@ final class SubtitleEditorView: NSView {
 
     /// Text is committed as it is typed; kept for callers that need to be sure.
     func commitPendingText() {
+        // Until the box is redrawn for a newly selected line, its text is the old line's.
+        guard viewModel.activeIndex == displayedActiveIndex else { return }
         if viewModel.activeIndex != nil, viewModel.isEditable, textView.string != viewModel.activeLine?.text {
             viewModel.setText(textView.string)
         }
@@ -131,6 +177,9 @@ final class SubtitleEditorView: NSView {
         for (identifier, title, width) in columns {
             let column = NSTableColumn(identifier: identifier)
             column.title = title
+            if identifier == Column.speed {
+                column.headerToolTip = String(localized: "Characters per second")
+            }
             if let width {
                 column.width = width
                 column.resizingMask = []
@@ -152,6 +201,8 @@ final class SubtitleEditorView: NSView {
         tableView.target = self
         tableView.doubleAction = #selector(rowDoubleClicked(_:))
         tableView.menu = SubtitleEditorMenu.make()
+        tableView.onReturn = { [weak self] in self?.focusText() }
+        tableView.setAccessibilityLabel(String(localized: "Subtitles"))
     }
 
     private func buildEditBox() -> NSView {
@@ -165,6 +216,9 @@ final class SubtitleEditorView: NSView {
         }
         startField.placeholderString = String(localized: "Start")
         endField.placeholderString = String(localized: "End")
+        startField.setAccessibilityLabel(String(localized: "Start"))
+        endField.setAccessibilityLabel(String(localized: "End"))
+        textView.setAccessibilityLabel(String(localized: "Subtitle text"))
         durationLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
         durationLabel.textColor = .secondaryLabelColor
         characterCountLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
@@ -186,8 +240,34 @@ final class SubtitleEditorView: NSView {
         textScroll.documentView = textView
         textScroll.hasVerticalScroller = true
         textScroll.autohidesScrollers = true
-        textScroll.borderType = .bezelBorder
-        textScroll.heightAnchor.constraint(equalToConstant: 64).isActive = true
+        textScroll.borderType = .noBorder
+        textScroll.drawsBackground = false
+        textView.drawsBackground = false
+        textHint.textColor = .placeholderTextColor
+        textHint.font = textView.font
+        // Rounded like the time fields above it.
+        let textBox = NSBox()
+        textBox.boxType = .custom
+        textBox.titlePosition = .noTitle
+        textBox.cornerRadius = 6
+        textBox.borderColor = .separatorColor
+        textBox.fillColor = .textBackgroundColor
+        textBox.contentViewMargins = NSSize(width: 1, height: 1)
+        let textContent = NSView()
+        for view in [textScroll, textHint] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            textContent.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            textScroll.topAnchor.constraint(equalTo: textContent.topAnchor),
+            textScroll.bottomAnchor.constraint(equalTo: textContent.bottomAnchor),
+            textScroll.leadingAnchor.constraint(equalTo: textContent.leadingAnchor),
+            textScroll.trailingAnchor.constraint(equalTo: textContent.trailingAnchor),
+            textHint.centerXAnchor.constraint(equalTo: textContent.centerXAnchor),
+            textHint.centerYAnchor.constraint(equalTo: textContent.centerYAnchor),
+        ])
+        textBox.contentView = textContent
+        textBox.heightAnchor.constraint(equalToConstant: 64).isActive = true
 
         sourceLabel.font = .systemFont(ofSize: NSFont.systemFontSize)
         sourceLabel.textColor = .secondaryLabelColor
@@ -197,13 +277,13 @@ final class SubtitleEditorView: NSView {
         sourceLabel.toolTip = String(localized: "The line before the language model changed it")
         sourceLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let box = NSStackView(views: [timeRow, sourceLabel, textScroll])
+        let box = NSStackView(views: [timeRow, sourceLabel, textBox])
         box.detachesHiddenViews = true
         box.orientation = .vertical
         box.alignment = .leading
         box.spacing = 6
         box.edgeInsets = NSEdgeInsets(top: 8, left: 10, bottom: 10, right: 10)
-        textScroll.widthAnchor.constraint(equalTo: box.widthAnchor, constant: -20).isActive = true
+        textBox.widthAnchor.constraint(equalTo: box.widthAnchor, constant: -20).isActive = true
         timeRow.widthAnchor.constraint(equalTo: box.widthAnchor, constant: -20).isActive = true
         sourceLabel.widthAnchor.constraint(equalTo: box.widthAnchor, constant: -20).isActive = true
 
@@ -247,6 +327,7 @@ final class SubtitleEditorView: NSView {
             }
         }
         actionBar.validate()
+        findBar.refresh()
         renderEditBox()
     }
 
@@ -265,15 +346,12 @@ final class SubtitleEditorView: NSView {
             field.isEnabled = line != nil
         }
         textView.isEditable = editable
+        textHint.isHidden = line != nil || viewModel.lines.isEmpty || !viewModel.isEditable
         if textView.isContinuousSpellCheckingEnabled != viewModel.checksSpellingWhileTyping {
             textView.isContinuousSpellCheckingEnabled = viewModel.checksSpellingWhileTyping
         }
-        if startField.currentEditor() == nil {
-            startField.stringValue = line.map { SubtitleTimeFormat.string($0.start) } ?? ""
-        }
-        if endField.currentEditor() == nil {
-            endField.stringValue = line.map { SubtitleTimeFormat.string($0.end) } ?? ""
-        }
+        show(line.map { SubtitleTimeFormat.string($0.start) } ?? "", in: startField)
+        show(line.map { SubtitleTimeFormat.string($0.end) } ?? "", in: endField)
         let source = viewModel.showsSourceColumn ? viewModel.activeSource : nil
         sourceLabel.stringValue = source ?? ""
         sourceLabel.isHidden = source == nil
@@ -285,10 +363,31 @@ final class SubtitleEditorView: NSView {
             characterCountLabel.stringValue = ""
         }
         // A different line, or the same line changed elsewhere (undo).
-        let isEditingText = window?.firstResponder === textView
-        if viewModel.activeIndex != displayedActiveIndex || (!isEditingText && textView.string != (line?.text ?? "")) {
+        // This also applies while the cursor is in the box: typing keeps the
+        // two equal, so a difference is an undo or an answer from a model.
+        // Text an input method is still composing is left alone.
+        let text = line?.text ?? ""
+        if viewModel.activeIndex != displayedActiveIndex {
             displayedActiveIndex = viewModel.activeIndex
-            textView.string = line?.text ?? ""
+            textView.string = text
+        } else if textView.string != text, !textView.hasMarkedText() {
+            let cursor = min(textView.selectedRange().location, (text as NSString).length)
+            textView.string = text
+            textView.setSelectedRange(NSRange(location: cursor, length: 0))
+        }
+    }
+
+    /// Shows a time, unless the user is typing another one.
+    private func show(_ time: String, in field: NSTextField) {
+        guard editedTimeField !== field else { return }
+        displayedTimes[ObjectIdentifier(field)] = time
+        if let editor = field.currentEditor() {
+            if editor.string != time {
+                editor.string = time
+                editor.selectAll(nil)
+            }
+        } else if field.stringValue != time {
+            field.stringValue = time
         }
     }
 
@@ -303,11 +402,15 @@ final class SubtitleEditorView: NSView {
     }
 
     private func commit(timeField field: NSTextField) {
+        editedTimeField = nil
+        // Only focused, not changed: setting the shown centiseconds would
+        // round the line's time.
+        guard field.stringValue != displayedTimes[ObjectIdentifier(field)] else { return }
         let accepted = field === startField ? viewModel.setStart(field.stringValue) : viewModel.setEnd(field.stringValue)
         if !accepted {
             NSSound.beep()
-            field.stringValue = viewModel.activeLine.map { SubtitleTimeFormat.string(field === startField ? $0.start : $0.end) } ?? ""
         }
+        show(viewModel.activeLine.map { SubtitleTimeFormat.string(field === startField ? $0.start : $0.end) } ?? "", in: field)
     }
 }
 
@@ -373,6 +476,7 @@ extension SubtitleEditorView: NSTextViewDelegate, NSTextFieldDelegate {
 
     func controlTextDidBeginEditing(_ notification: Notification) {
         viewModel.isEditingInEditBox = true
+        editedTimeField = notification.object as? NSTextField
     }
 
     /// The marks as typed are the editor's checker's, in the subtitles'
@@ -395,7 +499,20 @@ extension SubtitleEditorView: NSTextViewDelegate, NSTextFieldDelegate {
     }
 
     func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        guard commandSelector == #selector(NSResponder.insertNewline(_:)) else {
+        switch commandSelector {
+        case #selector(NSResponder.insertNewline(_:)):
+            break
+        // Tab moves between the fields: a tab character has no place in a subtitle.
+        case #selector(NSResponder.insertTab(_:)):
+            window?.selectNextKeyView(nil)
+            return true
+        case #selector(NSResponder.insertBacktab(_:)):
+            window?.selectPreviousKeyView(nil)
+            return true
+        case #selector(NSResponder.cancelOperation(_:)):
+            window?.makeFirstResponder(tableView)
+            return true
+        default:
             return false
         }
         if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {

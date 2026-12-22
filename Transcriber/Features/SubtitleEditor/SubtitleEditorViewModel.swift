@@ -41,14 +41,16 @@ final class SubtitleEditorViewModel {
     private(set) var originalLines: [TimedText] = []
     /// Times being dragged on the waveform, shown before they are applied.
     private(set) var timingPreview: [TimedText]?
-    /// The selection once the preview is applied (a shift may re-sort).
+    /// Keep row identities fixed while dragging. Sort a shift only on release.
+    @ObservationIgnored private(set) var sortsTimingPreview = false
     @ObservationIgnored private(set) var timingPreviewSelection: [Int] = []
     /// Sorted line indices.
     private(set) var selection: [Int] = []
     private(set) var isEditable = false
     /// The line under the playhead.
     private(set) var playingIndex: Int?
-    private(set) var playbackTime = AudioTime.zero
+    private(set) var playbackPosition: AudioTime?
+    var playbackTime: AudioTime { playbackPosition ?? .zero }
 
     /// The cursor is in the edit box: playback must not change the line.
     @ObservationIgnored var isEditingInEditBox = false
@@ -59,6 +61,8 @@ final class SubtitleEditorViewModel {
     @ObservationIgnored var onChange: ([TimedText]) -> Void = { _ in }
 
     @ObservationIgnored private var lastTyping: (index: Int, date: Date)?
+    @ObservationIgnored private(set) var editingSession = UUID()
+    @ObservationIgnored var consistencyGlossaryTerms: [String] = []
 
     /// Finds misspelled words; nil turns spell checking off.
     @ObservationIgnored let spellChecker: (any SpellChecking)?
@@ -109,6 +113,8 @@ final class SubtitleEditorViewModel {
 
     var activeSource: String? {
         guard hasSources, let index = activeIndex else { return nil }
+        let matches = SubtitleSources.exactIndices(of: displayedLines, in: originalLines)
+        if let match = matches[index] { return originalLines[match].text }
         return SubtitleSources.originals(of: [displayedLines[index]], in: originalLines).first ?? nil
     }
 
@@ -178,24 +184,43 @@ final class SubtitleEditorViewModel {
 
     /// A different job: its lines, no selection, no undo history.
     func load(_ newLines: [TimedText], originalLines newOriginals: [TimedText] = [], isEditable: Bool) {
-        undoManager?.removeAllActions(withTarget: self)
+        resetEditingSession()
+        resetPlayback()
         lines = newLines
         originalLines = newOriginals
-        timingPreview = nil
-        selection = []
-        playingIndex = nil
         self.isEditable = isEditable
+    }
+
+    private func resetEditingSession() {
+        undoManager?.removeAllActions(withTarget: self)
+        lastTyping = nil
+        editingSession = UUID()
+        consistencyGlossaryTerms = []
+        isEditingInEditBox = false
+        selection = []
+        cancelTimingPreview()
+    }
+
+    func resetPlayback() {
+        playbackPosition = nil
+        playingIndex = nil
     }
 
     /// The same job changed in the queue. A running job's lines follow it;
     /// once editable, the editor's own lines win (a snapshot may be stale).
     func follow(_ newLines: [TimedText], originalLines newOriginals: [TimedText] = [], isEditable editable: Bool) {
+        // Transcribe Again reuses the job ID. The old edit history must
+        // never be applied to a running job or to its new transcript.
+        if isEditable && !editable {
+            resetEditingSession()
+        }
         if newOriginals != originalLines {
             originalLines = newOriginals
         }
-        if !isEditable, newLines != lines {
+        if (!isEditable || !editable), newLines != lines {
             lines = newLines
             selection = selection.filter(newLines.indices.contains)
+            refreshPlayingIndex()
         }
         isEditable = editable
     }
@@ -203,21 +228,30 @@ final class SubtitleEditorViewModel {
     /// While playing, the grid follows: the line being spoken becomes the
     /// selected one (unless the user is typing in the edit box).
     func playbackTimeChanged(to time: AudioTime, isPlaying: Bool) {
-        playbackTime = time
-        let index = lines.firstIndex { time >= $0.start && time < $0.end }
+        playbackPosition = time
+        let previous = playingIndex
+        refreshPlayingIndex()
+        if isPlaying, let index = playingIndex, index != previous, !isEditingInEditBox, timingPreview == nil, selection != [index] {
+            select([index])
+        }
+    }
+
+    /// A paused player sends no more time updates when rows move or disappear.
+    private func refreshPlayingIndex() {
+        let index = playbackPosition.flatMap { time in
+            lines.firstIndex { time >= $0.start && time < $0.end }
+        }
         if index != playingIndex {
             playingIndex = index
-            if isPlaying, let index, !isEditingInEditBox, selection != [index] {
-                select([index])
-            }
         }
     }
 
     // MARK: Intents
 
     func select(_ indices: [Int]) {
-        let valid = indices.filter(lines.indices.contains).sorted()
+        let valid = Set(indices.filter(lines.indices.contains)).sorted()
         if valid != selection {
+            cancelTimingPreview()
             selection = valid
             lastTyping = nil
         }
@@ -229,6 +263,7 @@ final class SubtitleEditorViewModel {
         guard isEditable, let index = activeIndex, lines[index].text != text else {
             return
         }
+        cancelTimingPreview()
         let outcome = SubtitleEditing.setText(index, to: text, in: lines)
         if let lastTyping, lastTyping.index == index, Date().timeIntervalSince(lastTyping.date) < Self.typingUndoWindow {
             lines = outcome.lines  // part of the current undo step
@@ -259,9 +294,9 @@ final class SubtitleEditorViewModel {
     /// line starts at the playhead.
     func shiftToPlayback() {
         guard canEditSelection, let line = activeLine else { return }
-        let offset = playbackTime.milliseconds - line.start.milliseconds
-        guard offset != 0 else { return }
-        apply(SubtitleEditing.shift(selection, by: offset, in: lines), actionName: String(localized: "Shift Times"))
+        let offset = playbackTime - line.start
+        guard offset != .zero else { return }
+        shift(by: offset, changing: .both, scope: .selectedLines)
     }
 
     // MARK: Find and replace
@@ -298,12 +333,14 @@ final class SubtitleEditorViewModel {
         }
         let template = options.usesRegularExpression ? replacement : NSRegularExpression.escapedTemplate(for: replacement)
         var changed = 0
-        let newLines = lines.map { line -> TimedText in
-            let text = pattern.stringByReplacingMatches(in: line.text, range: NSRange(line.text.startIndex..., in: line.text), withTemplate: template)
-            if text != line.text {
-                changed += 1
-            }
-            return TimedText(start: line.start, end: line.end, text: text)
+        var newLines = lines
+        for index in lines.indices {
+            let original = lines[index].text
+            let text = pattern.stringByReplacingMatches(in: original, range: NSRange(original.startIndex..., in: original), withTemplate: template)
+            guard text != original else { continue }
+            newLines[index].text = text
+            newLines[index].confidence = nil
+            changed += 1
         }
         if changed > 0 {
             replace(lines: newLines, selection: selection, actionName: String(localized: "Replace All"))
@@ -384,7 +421,7 @@ final class SubtitleEditorViewModel {
     }
 
     /// New text for lines that were sent to the language model, as one undo
-    /// step. A line changed meanwhile (other times, or deleted) is left alone.
+    /// step. Leave alone any line edited, retimed or deleted meanwhile.
     /// - Parameters:
     ///   - sentLines: the lines as they were when the request was made.
     ///   - newLines: the same lines with the answered ones replaced.
@@ -402,8 +439,7 @@ final class SubtitleEditorViewModel {
         guard isEditable, newLines.count == sentLines.count else { return }
         var updated = lines
         for index in newLines.indices where newLines[index] != sentLines[index] && updated.indices.contains(index) {
-            let current = updated[index]
-            if current.start == sentLines[index].start, current.end == sentLines[index].end {
+            if updated[index] == sentLines[index] {
                 updated[index].text = newLines[index].text
             }
         }
@@ -430,9 +466,10 @@ final class SubtitleEditorViewModel {
         apply(outcome, actionName: String(localized: "Change Times"), keepsSelection: true)
     }
 
-    func setTimingPreview(_ preview: [TimedText]?, selection newSelection: [Int]) {
+    func setTimingPreview(_ preview: [TimedText]?, selection newSelection: [Int], sortsByStart: Bool = false) {
         timingPreview = preview
         timingPreviewSelection = newSelection
+        sortsTimingPreview = sortsByStart
     }
 
     /// For the editing extensions in other files.
@@ -443,7 +480,11 @@ final class SubtitleEditorViewModel {
     /// One undo step; undoing registers the redo the same way.
     func replace(lines newLines: [TimedText], selection newSelection: [Int], actionName: String) {
         lastTyping = nil
-        timingPreview = nil
+        cancelTimingPreview()
+        guard newLines != lines else {
+            select(newSelection)
+            return
+        }
         let previousLines = lines
         let previousSelection = selection
         undoManager?.registerUndo(withTarget: self) { editor in
@@ -452,6 +493,7 @@ final class SubtitleEditorViewModel {
         undoManager?.setActionName(actionName)
         lines = newLines
         selection = newSelection.filter(newLines.indices.contains)
+        refreshPlayingIndex()
         onChange(newLines)
     }
 }

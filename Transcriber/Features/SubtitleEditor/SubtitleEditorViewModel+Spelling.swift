@@ -8,6 +8,7 @@ import TranscriberCore
 extension SubtitleEditorViewModel {
     /// A misspelled word in its line, for Check Spelling.
     struct Misspelling: Equatable {
+        let editingSession: UUID
         let lineIndex: Int
         /// The line as it was checked; `range` is in this text.
         let lineText: String
@@ -50,12 +51,14 @@ extension SubtitleEditorViewModel {
 
     /// Leaves the word as it is everywhere until the app quits (Ignore All).
     func ignoreMisspellingEverywhere(_ misspelling: Misspelling) -> Misspelling? {
+        guard misspelling.editingSession == editingSession else { return nil }
         spellChecker?.ignore(misspelling.word)
         return skipMisspelling(misspelling)
     }
 
     /// Adds the word to the user's dictionary (Add to Dictionary).
     func learnMisspelling(_ misspelling: Misspelling) -> Misspelling? {
+        guard misspelling.editingSession == editingSession else { return nil }
         spellChecker?.learn(misspelling.word)
         return skipMisspelling(misspelling)
     }
@@ -66,8 +69,10 @@ extension SubtitleEditorViewModel {
         guard isEditable, isCurrent(misspelling) else {
             return nextMisspelling(after: misspelling, atUTF16Offset: 0)
         }
+        guard replacement != misspelling.word else { return skipMisspelling(misspelling) }
         var updated = lines
         updated[misspelling.lineIndex].text = misspelling.lineText.replacingCharacters(in: misspelling.range, with: replacement)
+        updated[misspelling.lineIndex].confidence = nil
         replace(lines: updated, selection: [misspelling.lineIndex], actionName: String(localized: "Correct Spelling"))
         let replacementEnd = misspelling.range.lowerBound.utf16Offset(in: misspelling.lineText) + replacement.utf16.count
         return nextMisspelling(after: misspelling, atUTF16Offset: replacementEnd)
@@ -81,37 +86,49 @@ extension SubtitleEditorViewModel {
             return (0, nextMisspelling(after: misspelling, atUTF16Offset: 0))
         }
         let word = misspelling.word
+        guard replacement != word else { return (0, skipMisspelling(misspelling)) }
+        var replacementEnd = misspelling.range.upperBound.utf16Offset(in: misspelling.lineText)
         var updated = lines
         var changedLineCount = 0
         for index in updated.indices {
-            var text = updated[index].text
+            let text = lines[index].text
             let ranges = spellChecker.misspelledWords(in: text, language: spellingLanguage).filter { text[$0] == word }
             guard !ranges.isEmpty else { continue }
-            // Backwards, so the earlier ranges stay valid.
-            for range in ranges.reversed() {
-                text.replaceSubrange(range, with: replacement)
+            var corrected = ""
+            var cursor = text.startIndex
+            for range in ranges {
+                corrected += text[cursor..<range.lowerBound]
+                corrected += replacement
+                cursor = range.upperBound
+                if index == misspelling.lineIndex, range == misspelling.range {
+                    // Includes length changes to earlier occurrences. Ignore
+                    // must still skip any other words we already passed.
+                    replacementEnd = corrected.utf16.count
+                }
             }
-            updated[index].text = text
+            corrected += text[cursor...]
+            updated[index].text = corrected
+            updated[index].confidence = nil
             changedLineCount += 1
         }
         guard changedLineCount > 0 else {
             return (0, skipMisspelling(misspelling))  // no longer reported (ignored meanwhile)
         }
         replace(lines: updated, selection: [misspelling.lineIndex], actionName: String(localized: "Correct Spelling"))
-        // Earlier words in the line may have changed too: its start is checked again.
-        return (changedLineCount, nextMisspelling(after: misspelling, atUTF16Offset: 0))
+        return (changedLineCount, nextMisspelling(after: misspelling, atUTF16Offset: replacementEnd))
     }
 
     // MARK: Private
 
     /// The line has not changed since the word was found.
     private func isCurrent(_ misspelling: Misspelling) -> Bool {
-        lines.indices.contains(misspelling.lineIndex) && lines[misspelling.lineIndex].text == misspelling.lineText
+        misspelling.editingSession == editingSession && lines.indices.contains(misspelling.lineIndex)
+            && lines[misspelling.lineIndex].text == misspelling.lineText
     }
 
     /// Goes on in the word's line (the last one, if lines were deleted).
     private func nextMisspelling(after misspelling: Misspelling, atUTF16Offset offset: Int) -> Misspelling? {
-        guard canCheckSpelling else { return nil }
+        guard canCheckSpelling, misspelling.editingSession == editingSession else { return nil }
         let lineIndex = min(misspelling.lineIndex, lines.count - 1)
         return nextMisspelling(fromLine: lineIndex, atUTF16Offset: offset, remainingLineCount: misspelling.remainingLineCount)
     }
@@ -129,6 +146,7 @@ extension SubtitleEditorViewModel {
             if let range = ranges.first(where: { $0.lowerBound.utf16Offset(in: text) >= offset }) {
                 select([lineIndex])
                 return Misspelling(
+                    editingSession: editingSession,
                     lineIndex: lineIndex, lineText: text, range: range,
                     suggestions: spellChecker.suggestions(forWordAt: range, in: text, language: spellingLanguage),
                     remainingLineCount: remainingLineCount

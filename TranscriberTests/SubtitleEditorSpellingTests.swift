@@ -72,6 +72,41 @@ struct SubtitleEditorSpellingTests {
         #expect(editor.lines == Self.lines)
     }
 
+    @Test func replacingWithTheSameWordAdvancesWithoutAnEdit() throws {
+        let editor = makeEditor(selecting: 2)
+        let first = try #require(editor.firstMisspelling())
+        let result = editor.correctMisspellingEverywhere(first, to: first.word)
+        #expect(result.changedLineCount == 0)
+        let second = try #require(result.next)
+        #expect(second.range.lowerBound > first.range.lowerBound)
+        #expect(editor.correctMisspelling(second, to: second.word)?.lineIndex == 3)
+        #expect(!undoManager.canUndo)
+    }
+
+    @Test func replaceAllResumesAfterTheCurrentWordEvenWhenEarlierWordsGrow() throws {
+        let editor = makeEditor(selecting: 0)
+        editor.load([TestLines.line(0, 1_000, "teh Starbcks teh Starbcks", isDoubtful: true)], isEditable: true)
+        let first = try #require(editor.firstMisspelling())
+        let ignored = try #require(editor.skipMisspelling(first))
+        let third = try #require(editor.skipMisspelling(ignored))
+        let result = editor.correctMisspellingEverywhere(third, to: "really the")
+        let next = try #require(result.next)
+        #expect(next.word == "Starbcks")
+        #expect(next.range.upperBound == next.lineText.endIndex)
+        #expect(next.lineText == "really the Starbcks really the Starbcks")
+        #expect(editor.lines[0].confidence == nil)
+    }
+
+    @Test func aSpellingResultCannotChangeAnotherJobWithTheSameText() throws {
+        let editor = makeEditor(selecting: 0)
+        let stale = try #require(editor.firstMisspelling())
+        editor.load(Self.lines, isEditable: true)
+        #expect(editor.correctMisspelling(stale, to: "Starbucks") == nil)
+        #expect(editor.correctMisspellingEverywhere(stale, to: "Starbucks").changedLineCount == 0)
+        #expect(editor.lines == Self.lines)
+        #expect(editor.selection.isEmpty)
+    }
+
     @Test func ignoreAllAndAddToDictionaryGoToTheChecker() throws {
         let editor = makeEditor(selecting: 2)
         let first = try #require(editor.firstMisspelling())

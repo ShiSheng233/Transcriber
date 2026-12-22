@@ -60,6 +60,19 @@ struct SubtitleEditorConsistencyTests {
         #expect(editor.lines == original)
     }
 
+    @Test func uncheckedGlossaryTermsAreProtectedFromShorterReplacements() throws {
+        let editor = TestLines.editor([
+            TestLines.line(0, 1_000, "NEW YORK", isDoubtful: true),
+            TestLines.line(1_000, 2_000, "NEW", isDoubtful: true),
+            TestLines.line(2_000, 3_000, "New"),
+        ])
+        let groups = editor.termVariantGroups(glossaryTerms: ["New York"])
+        let short = try #require(groups.first { $0.key == "new" })
+        #expect(editor.unifySpellings([short.key: "New"]) == 1)
+        #expect(editor.lines.map(\.text) == ["NEW YORK", "New", "New"])
+        #expect(editor.lines(matching: [.doubtful], requiresAll: true) == [0])
+    }
+
     @Test func aGlossaryTermKeepsTheGlossarySpelling() {
         let editor = SubtitleEditorViewModel()
         editor.load([Self.line(0, "ｱﾘｽだよ")], isEditable: true)

@@ -26,6 +26,17 @@ struct SubtitleEditorViewModelTests {
         #expect(!undoManager.canUndo)
     }
 
+    @Test func undoAfterTypingBackTheOriginalStillLetsTheNextEditUndo() {
+        let editor = TestLines.editor(undoManager: undoManager)
+        editor.select([0])
+        undoManager.step { editor.setText("changed") }
+        undoManager.step { editor.setText("one") }
+        undoManager.undo()
+        undoManager.step { editor.setText("again") }
+        undoManager.undo()
+        #expect(editor.lines == TestLines.three)
+    }
+
     @Test func typingInAnotherLineStartsAnotherUndoStep() {
         let editor = TestLines.editor(undoManager: undoManager)
         editor.select([0])
@@ -150,6 +161,22 @@ struct SubtitleEditorViewModelTests {
         #expect(editor.setEnd("1"))
         #expect(editor.lines[1].start == AudioTime(milliseconds: 1_000))
         #expect(editor.lines[1].end == AudioTime(milliseconds: 1_000))
+    }
+
+    @Test func malformedClockFieldsNeverMoveTheLine() {
+        let editor = TestLines.editor()
+        editor.select([0])
+        for text in [":1", "1::2", "1:", "1.2:03", "1e2"] {
+            #expect(!editor.setEnd(text))
+        }
+        #expect(editor.lines == TestLines.three)
+        #expect(editor.setEnd("01:02,125"))
+        #expect(editor.lines[0].end == AudioTime(milliseconds: 62_125))
+    }
+
+    @Test func theEditorAcceptsTheImportLimitAndRejectsAnyLaterTime() {
+        #expect(SubtitleTimeFormat.time(from: "1000:00:00.00") == AudioTime.maximumSubtitleTime)
+        #expect(SubtitleTimeFormat.time(from: "1000:00:00.001") == nil)
     }
 
     @Test func numbersNoMediaIsThatLongAreNotTimes() {

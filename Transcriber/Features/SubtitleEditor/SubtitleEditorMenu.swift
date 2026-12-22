@@ -205,7 +205,6 @@ enum SubtitleEditorMenu {
     static func makeMainMenu() -> NSMenu {
         let menu = NSMenu(title: String(localized: "Subtitle"))
         let top: Group = [
-            Item(title: String(localized: "Save Subtitles"), action: #selector(Commands.saveSubtitles(_:)), key: "s"),
             Item(title: String(localized: "Translate Subtitles"), action: #selector(Commands.translateSubtitles(_:)), key: "t", modifiers: [.command, .shift]),
             nil,
             Item(title: String(localized: "Find and Replace…"), action: #selector(Commands.showFindReplace(_:)), key: "f"),

@@ -36,8 +36,9 @@ extension SubtitleEditorViewModel {
     func shift(by offset: AudioTime, changing edges: SubtitleEditing.TimeEdges, scope: ShiftScope) {
         let indices = lineIndices(for: scope)
         guard isEditable, offset != .zero, !indices.isEmpty else { return }
-        let outcome = SubtitleEditing.shift(indices, by: offset, changing: edges, in: lines)
-        replace(lines: outcome.lines, selection: scope == .allLines ? selection : outcome.selection, actionName: String(localized: "Shift Times"))
+        let moved = SubtitleEditing.shiftedTimes(indices, by: offset, changing: edges, in: lines)
+        let outcome = SubtitleEditing.sortedByStart(moved, keeping: scope == .allLines ? selection : indices)
+        apply(outcome, actionName: String(localized: "Shift Times"))
     }
 
     /// How many lines the post-processor would change, for the sheet's summary.
@@ -103,21 +104,24 @@ extension SubtitleEditorViewModel {
     /// Shows the selected lines moved while the active line is dragged.
     func previewShift(by offset: AudioTime) {
         guard isEditable, !selection.isEmpty else { return }
-        let outcome = SubtitleEditing.shift(selection, by: offset, changing: .both, in: lines)
-        setTimingPreview(outcome.lines, selection: outcome.selection)
+        let moved = SubtitleEditing.shiftedTimes(selection, by: offset, changing: .both, in: lines)
+        setTimingPreview(moved, selection: selection, sortsByStart: true)
     }
 
     /// Applies the dragged times as one undo step.
     func commitTimingPreview(actionName: String) {
-        guard let preview = timingPreview else { return }
-        let newSelection = timingPreviewSelection
-        cancelTimingPreview()
-        guard preview != lines else { return }
-        replace(lines: preview, selection: newSelection, actionName: actionName)
+        guard isEditable, let preview = timingPreview else { return }
+        if sortsTimingPreview, preview != lines {
+            apply(SubtitleEditing.sortedByStart(preview, keeping: timingPreviewSelection), actionName: actionName)
+        } else {
+            replace(lines: preview, selection: timingPreviewSelection, actionName: actionName)
+        }
     }
 
     func cancelTimingPreview() {
-        setTimingPreview(nil, selection: selection)
+        if timingPreview != nil {
+            setTimingPreview(nil, selection: [])
+        }
     }
 
     // MARK: Playback ranges
@@ -127,7 +131,7 @@ extension SubtitleEditorViewModel {
         guard let line = activeLine else { return nil }
         let context = Self.playbackContext
         func clampedStart(_ time: AudioTime) -> AudioTime { max(time, .zero) }
-        return switch range {
+        let interval: (start: AudioTime, end: AudioTime) = switch range {
         case .activeLine:
             (line.start, line.end)
         case .selection:
@@ -141,11 +145,17 @@ extension SubtitleEditorViewModel {
         case .afterEnd:
             (line.end, line.end + context)
         }
+        return interval.start < interval.end ? interval : nil
     }
 
-    /// Selects the next line (for Play Next Line); false at the last line.
+    /// Selects the next line (for Play Next Line), or the first when none is
+    /// selected; false at the last line.
     @discardableResult
     func selectNextLine() -> Bool {
+        if activeIndex == nil, !lines.isEmpty {
+            select([0])
+            return true
+        }
         guard let index = activeIndex, index + 1 < lines.count else { return false }
         select([index + 1])
         return true
