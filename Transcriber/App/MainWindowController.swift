@@ -13,7 +13,7 @@ final class MainWindowController: NSWindowController {
     private let queueViewModel: JobQueueViewModel
     private let detailViewModel: JobDetailViewModel
     private let detailViewController: JobDetailViewController
-    private lazy var findReplaceSheet = FindReplaceSheet(editor: detailViewModel.editor)
+    private let inspectorViewController: JobInspectorViewController
     private lazy var shiftTimesSheet = ShiftTimesSheet(editor: detailViewModel.editor)
     private lazy var timingAdjustmentSheet = TimingAdjustmentSheet(
         editor: detailViewModel.editor,
@@ -51,21 +51,24 @@ final class MainWindowController: NSWindowController {
         self.openSettings = openSettings
         detailViewModel = JobDetailViewModel(waveformLoader: waveformLoader, videoFramesLoader: videoFramesLoader, spellChecker: spellChecker)
         detailViewController = JobDetailViewController(viewModel: detailViewModel)
+        inspectorViewController = JobInspectorViewController(queue: queueViewModel, editor: detailViewModel.editor)
         detailViewModel.onEdit = { [queueViewModel] jobID, lines in
             queueViewModel.updateSubtitles(of: jobID, to: lines)
         }
-        detailViewModel.onSwitchMode = { [queueViewModel] jobID, mode, lines in
-            queueViewModel.switchMode(of: jobID, to: mode, lines: lines)
-        }
+        detailViewController.onDropFiles = { [queueViewModel] urls in queueViewModel.addFiles(urls) }
 
         let splitViewController = NSSplitViewController()
         let sidebar = NSSplitViewItem(sidebarWithViewController: JobQueueViewController(
             viewModel: queueViewModel, activityViewModel: activityViewModel, showActivity: showActivity
         ))
         sidebar.minimumThickness = 260
-        sidebar.canCollapse = false
         splitViewController.addSplitViewItem(sidebar)
         splitViewController.addSplitViewItem(NSSplitViewItem(viewController: detailViewController))
+        let inspector = NSSplitViewItem(inspectorWithViewController: inspectorViewController)
+        inspector.minimumThickness = 220
+        inspector.maximumThickness = 320
+        splitViewController.addSplitViewItem(inspector)
+        splitViewController.splitView.autosaveName = "MainSplitView"
 
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: Self.initialContentSize),
@@ -76,13 +79,17 @@ final class MainWindowController: NSWindowController {
         window.title = "Transcriber"
         window.contentViewController = splitViewController
         window.setContentSize(Self.initialContentSize)
-        window.setFrameAutosaveName("MainWindow")
-        window.center()
+        window.placeWithAutosavedFrame(named: "MainWindow")
         super.init(window: window)
         window.delegate = self
 
+        detailViewModel.onSwitchMode = { [weak self] jobID, mode, lines in
+            self?.switchMode(of: jobID, to: mode, lines: lines)
+        }
+        inspectorViewController.isCommandEnabled = { [weak self] action in self?.isCommandEnabled(action) ?? false }
         let actionBar = detailViewController.editorView.actionBar
         actionBar.isCommandEnabled = { [weak self] action in self?.isCommandEnabled(action) ?? false }
+        detailViewController.onAddFiles = { [weak self] in self?.addFiles(nil) }
         actionBar.isCommandOn = { [weak self] action in self?.isCommandOn(action) ?? false }
         window.toolbar = makeToolbar()
         window.toolbarStyle = .unified
@@ -97,18 +104,64 @@ final class MainWindowController: NSWindowController {
     private func render() {
         let job = queueViewModel.selectedJob
         detailViewModel.show(job, subtitleLanguage: job.flatMap(queueViewModel.subtitleLanguage(of:)))
+        detailViewController.setQueueIsEmpty(queueViewModel.jobs.isEmpty)
+        renderIssue(of: job)
         window?.title = queueViewModel.windowTitle
         window?.subtitle = queueViewModel.windowSubtitle
         window?.isDocumentEdited = !queueViewModel.unsavedJobIDs.isEmpty
-        _ = (detailViewModel.showsPlayer, detailViewModel.showsEditingTools)  // re-validate the toggles when they change
+        _ = (detailViewModel.showsPlayer, detailViewModel.showsEditingTools, detailViewModel.isTimingModeOn)  // re-validate the toggles when they change
         window?.toolbar?.validateVisibleItems()
         renderModelMenu()
         if queueViewModel.isMissingModels {
             showMissingModelsAlert()
         }
+        if queueViewModel.foundNothingToAdd {
+            showNothingToAddAlert()
+        }
         if let intake = queueViewModel.pendingSubtitleChoice {
             askAboutExistingSubtitles(count: intake.mediaWithSubtitles.count, example: intake.mediaWithSubtitles.first?.subtitleURL)
         }
+    }
+
+    /// The shown file's failure, or the optional step that did not work.
+    private func renderIssue(of job: Job?) {
+        let banner = detailViewController.issueBanner
+        guard let job else {
+            banner.isHidden = true
+            return
+        }
+        if case .failed(let message) = job.status {
+            if !job.pendingOutputURLs.isEmpty {
+                // The subtitles are made; only writing them did not work.
+                banner.show(message, severity: .failure, actionTitle: String(localized: "Save Again")) { [weak self] in
+                    self?.saveSubtitles(nil)
+                }
+            } else if queueViewModel.canRetry(jobID: job.id) {
+                banner.show(message, severity: .failure, actionTitle: String(localized: "Try Again")) { [queueViewModel] in
+                    queueViewModel.retry(jobID: job.id)
+                }
+            } else {
+                banner.show(message, severity: .failure)
+            }
+            banner.isHidden = false
+        } else if job.status == .completed, let warning = job.warning {
+            banner.show(warning, severity: .warning)
+            banner.isHidden = false
+        } else {
+            banner.isHidden = true
+        }
+    }
+
+    private func switchMode(of jobID: UUID, to mode: JobQueueViewModel.SubtitleMode, lines: [TimedText]) {
+        let sourceURL = queueViewModel.jobs.first { $0.id == jobID }?.sourceURL
+        let isTranslated = queueViewModel.jobs.contains {
+            $0.sourceURL == sourceURL && $0.kind == .subtitleTranslation && $0.status == .completed
+        }
+        guard mode == .edit || isTranslated || queueViewModel.canUseLanguageModel else {
+            askToSetUpLanguageModel()
+            return
+        }
+        queueViewModel.switchMode(of: jobID, to: mode, lines: lines)
     }
 
     private func renderModelMenu() {
@@ -160,8 +213,37 @@ final class MainWindowController: NSWindowController {
             case .alertThirdButtonReturn: .transcribe
             default: .cancel
             }
-            self?.queueViewModel.resolveSubtitleChoice(choice)
+            guard let self else { return }
+            // Left pending: the question comes back once the sheet is gone.
+            if choice == .translateSubtitles, !queueViewModel.canUseLanguageModel {
+                askToSetUpLanguageModel()
+                return
+            }
+            queueViewModel.resolveSubtitleChoice(choice)
         }
+    }
+
+    /// Translating needs the language model; without one the job would only fail.
+    private func askToSetUpLanguageModel() {
+        guard let window else { return }
+        let alert = NSAlert()
+        alert.messageText = String(localized: "Translation Needs a Language Model")
+        alert.informativeText = String(localized: "Turn on Improve subtitles and choose a model in Settings › LLM.")
+        alert.addButton(withTitle: String(localized: "Open Settings"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
+        alert.beginSheetModal(for: window) { [weak self] response in
+            if response == .alertFirstButtonReturn {
+                self?.openSettings()
+            }
+        }
+    }
+
+    private func showNothingToAddAlert() {
+        guard let window, window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = String(localized: "Nothing to Add")
+        alert.informativeText = String(localized: "Transcriber opens audio and video files, SRT and VTT subtitles, and folders that contain them.")
+        alert.beginSheetModal(for: window) { [queueViewModel] _ in queueViewModel.dismissNothingToAdd() }
     }
 
     private func showMissingModelsAlert() {
@@ -190,8 +272,10 @@ final class MainWindowController: NSWindowController {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = true
-        let subtitleTypes = ["srt", "vtt"].compactMap { UTType(filenameExtension: $0) }
-        panel.allowedContentTypes = [.audiovisualContent, .folder] + subtitleTypes
+        // By extension as well: without an app that declares them, MKV and
+        // others are not audiovisual content to the system and would be dimmed.
+        let extensions = FileIntake.mediaExtensions.union(["srt", "vtt"])
+        panel.allowedContentTypes = [.audiovisualContent, .folder] + extensions.sorted().compactMap { UTType(filenameExtension: $0) }
         panel.message = String(localized: "Choose audio or video files to transcribe, subtitle files (SRT, VTT) to translate, or folders.")
         panel.beginSheetModal(for: window) { [queueViewModel] response in
             if response == .OK {
@@ -233,6 +317,12 @@ final class MainWindowController: NSWindowController {
 extension MainWindowController: NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         finishEditingTimeField()
+        detailViewController.pausePlayback()  // the app runs on without its window
+    }
+
+    /// Questions that had to wait for another sheet are asked now.
+    func windowDidEndSheet(_ notification: Notification) {
+        Task { render() }
     }
 
     /// Subtitle text is saved to the editor as it is typed, but timestamps
@@ -270,6 +360,12 @@ extension MainWindowController: SubtitleEditorCommands {
     }
 
     @objc func deleteLines(_ sender: Any?) {
+        // In text ⌘⌫ deletes to the start of the line, as everywhere on the Mac.
+        if let event = NSApp.currentEvent, event.type == .keyDown, event.modifierFlags.contains(.command),
+           let text = window?.firstResponder as? NSTextView {
+            text.deleteToBeginningOfLine(sender)
+            return
+        }
         editing { $0.delete() }
     }
 
@@ -303,14 +399,14 @@ extension MainWindowController: SubtitleEditorCommands {
     }
 
     @objc func showFindReplace(_ sender: Any?) {
-        guard let window, window.attachedSheet == nil else { return }
-        findReplaceSheet.begin(on: window)
+        detailViewController.editorView.showFindBar()
     }
 
     @objc func findNextSubtitle(_ sender: Any?) {
-        if findReplaceSheet.query.isEmpty {
+        let findBar = detailViewController.editorView.findBar
+        if !findBar.hasQuery {
             showFindReplace(sender)
-        } else if !editor.findNext(findReplaceSheet.query, options: findReplaceSheet.options) {
+        } else if !findBar.findNext() {
             NSSound.beep()
         }
     }
@@ -467,6 +563,8 @@ extension MainWindowController: SubtitleEditorCommands {
                 let result = try await queueViewModel.retranslate(lineIndices, of: sentLines, in: jobID)
                 if detailViewModel.shownJobID == jobID {
                     editor.applyRetranslation(result.lines, sentLines: sentLines)
+                } else {
+                    queueViewModel.applyRetranslation(result.lines, sentLines: sentLines, to: jobID)
                 }
                 if result.unansweredCount > 0, let window {
                     let alert = NSAlert()
@@ -494,8 +592,12 @@ extension MainWindowController: SubtitleEditorCommands {
         Task {
             do {
                 let result = try await queueViewModel.proofread(lineIndices, of: sentLines, in: jobID)
-                if detailViewModel.shownJobID == jobID, !result.correctedOriginals {
-                    editor.applyProofreading(result.lines, sentLines: sentLines)
+                if !result.correctedOriginals {
+                    if detailViewModel.shownJobID == jobID {
+                        editor.applyProofreading(result.lines, sentLines: sentLines)
+                    } else {
+                        queueViewModel.applyRetranslation(result.lines, sentLines: sentLines, to: jobID)
+                    }
                 }
                 if result.unansweredCount > 0 || result.skippedCount > 0, let window {
                     let alert = NSAlert()
@@ -523,8 +625,11 @@ extension MainWindowController: SubtitleEditorCommands {
         Task {
             do {
                 let result = try await queueViewModel.retranscribe(lineIndices, of: sentLines, in: jobID)
-                guard detailViewModel.shownJobID == jobID, let window else { return }
-                if !editor.applyRetranscription(result.lines, sentLines: sentLines, newLineIndices: result.newLineIndices) {
+                let isApplied = detailViewModel.shownJobID == jobID
+                    ? editor.applyRetranscription(result.lines, sentLines: sentLines, newLineIndices: result.newLineIndices)
+                    : queueViewModel.applyRetranscription(result, sentLines: sentLines, to: jobID)
+                guard let window else { return }
+                if !isApplied {
                     let alert = NSAlert()
                     alert.messageText = String(localized: "The lines changed meanwhile")
                     alert.informativeText = String(localized: "The new transcription was not applied because the subtitles were edited while it ran. Try again.")
@@ -561,6 +666,8 @@ extension MainWindowController: SubtitleEditorCommands {
 extension MainWindowController: NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard let action = menuItem.action else { return true }
+        // Shortcuts typed in a sheet must not reach the window behind it.
+        guard window?.attachedSheet == nil else { return false }
         switch action {
         case #selector(togglePlayer(_:)):
             menuItem.title = detailViewModel.showsPlayer ? String(localized: "Hide Player") : String(localized: "Show Player")
@@ -590,6 +697,11 @@ extension MainWindowController: NSMenuItemValidation {
     func isCommandEnabled(_ action: Selector) -> Bool {
         let canPlay = editor.activeLine != nil && detailViewModel.showsPlayerArea
         switch action {
+        case #selector(togglePlayer(_:)):
+            // In timing mode the waveform has the player's place.
+            return detailViewModel.mediaURL != nil && !detailViewModel.isTimingModeOn
+        case #selector(clearFinished(_:)):
+            return queueViewModel.hasFinishedJobs
         case #selector(insertLineBefore(_:)), #selector(insertLineAfter(_:)):
             return editor.isEditable
         case #selector(duplicateLines(_:)), #selector(deleteLines(_:)), #selector(splitLine(_:)),
@@ -606,7 +718,9 @@ extension MainWindowController: NSMenuItemValidation {
             return canPlay && (editor.activeIndex.map { $0 + 1 < editor.lines.count } ?? false)
         case #selector(togglePlayback(_:)):
             return detailViewModel.showsPlayerArea
-        case #selector(selectNextLine(_:)), #selector(selectPreviousLine(_:)):
+        case #selector(selectNextLine(_:)):
+            return !editor.lines.isEmpty
+        case #selector(selectPreviousLine(_:)):
             return editor.activeLine != nil
         case #selector(showFindReplace(_:)), #selector(findNextSubtitle(_:)), #selector(showSelectLines(_:)):
             return !editor.lines.isEmpty
@@ -664,18 +778,24 @@ extension MainWindowController: NSToolbarDelegate, NSToolbarItemValidation {
     }
 
     private func makeToolbar() -> NSToolbar {
-        let toolbar = NSToolbar(identifier: "MainToolbar")
+        let toolbar = NSToolbar(identifier: "MainWindowToolbar")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
+        toolbar.allowsUserCustomization = true
+        toolbar.autosavesConfiguration = true
         return toolbar
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace, ItemID.model, .space, ItemID.add, ItemID.start, ItemID.clear, .space, ItemID.editingTools, ItemID.player]
+        // Over the sidebar what changes the list, over the pane what runs it
+        // and what shows in it.
+        [.toggleSidebar, .flexibleSpace, ItemID.clear, ItemID.add, .sidebarTrackingSeparator,
+         .flexibleSpace, ItemID.model, ItemID.start, .space, ItemID.editingTools, ItemID.player,
+         .inspectorTrackingSeparator, .flexibleSpace, .toggleInspector]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar)
+        toolbarDefaultItemIdentifiers(toolbar) + [.space]
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
@@ -726,10 +846,15 @@ extension MainWindowController: NSToolbarDelegate, NSToolbarItemValidation {
             item.label = label
             item.toolTip = isRunning ? String(localized: "Stop (⌘.)") : String(localized: "Start (⌘R)")
             item.image = NSImage(systemSymbolName: isRunning ? "stop.fill" : "play.fill", accessibilityDescription: label)
+            if #available(macOS 26.0, *) {
+                // Tinted while it is the next step: files wait and nothing runs.
+                item.style = queueViewModel.canStart && !isRunning ? .prominent : .plain
+            }
         }
         return switch item.itemIdentifier {
         case ItemID.start: queueViewModel.isRunning || queueViewModel.canStart
         case ItemID.clear: queueViewModel.hasFinishedJobs
+        case ItemID.player: isCommandEnabled(#selector(togglePlayer(_:)))
         default: true
         }
     }

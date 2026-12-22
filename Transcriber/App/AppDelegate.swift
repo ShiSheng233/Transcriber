@@ -35,6 +35,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusPresenter = AppStatusPresenter(viewModel: environment.activityViewModel)
 
         #if DEBUG
+        if let directory = DebugSnapshotRenderer.requestedDirectory, DebugSnapshotRenderer.holdsForCapture {
+            NSApp.activate()
+            DebugSnapshotRenderer.hold(windowController.window, as: "main-empty", in: directory)
+            if let media = DebugSnapshotRenderer.requestedMedia {
+                DebugSnapshotRenderer.transcribe(media, with: queueViewModel, main: windowController, to: directory) {
+                    showActivity(nil)
+                    DebugSnapshotRenderer.hold(activityWindowController?.window, as: "activity-running", in: directory)
+                }
+            }
+            showActivity(nil)
+            showSettings(nil)
+            DebugSnapshotRenderer.holdAll(main: windowController, activity: activityWindowController, settings: settingsWindowController, in: directory)
+            NSApp.terminate(nil)
+            return
+        }
         if let directory = DebugSnapshotRenderer.requestedDirectory {
             if let media = DebugSnapshotRenderer.requestedMedia {
                 DebugSnapshotRenderer.transcribe(media, with: queueViewModel, main: windowController, to: directory)
@@ -101,6 +116,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             default: return .terminateCancel
             }
         }
+        if let queueViewModel, queueViewModel.isRunning, !confirmsQuittingWhileRunning() {
+            return .terminateCancel
+        }
         let queue = environment.jobQueue
         let queueViewModel = queueViewModel
         Task {
@@ -117,6 +135,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
+    }
+
+    /// Hours of recognition should not end with a slip on ⌘Q.
+    private func confirmsQuittingWhileRunning() -> Bool {
+        let alert = NSAlert()
+        alert.messageText = String(localized: "Quit while files are being processed?")
+        alert.informativeText = String(localized: "Progress on unfinished files is lost.")
+        alert.addButton(withTitle: String(localized: "Quit"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     private func askToSaveBeforeQuitting(count: Int) -> NSApplication.ModalResponse {
@@ -138,7 +166,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func showActivity(_ sender: Any?) {
         if activityWindowController == nil {
             activityWindowController = ActivityWindowController(viewModel: environment.activityViewModel)
-            activityWindowController?.window?.center()
         }
         activityWindowController?.showWindow(nil)
     }
@@ -151,9 +178,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 ),
                 shortcutsViewModel: ShortcutsViewModel()
             )
+            settingsWindowController?.window?.center()  // later it stays where it was put
         }
         environment.modelLibrary.reload()  // pick up models installed since the last look
         settingsWindowController?.showWindow(nil)
-        settingsWindowController?.window?.center()
     }
 }

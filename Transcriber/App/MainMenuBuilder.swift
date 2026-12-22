@@ -56,8 +56,12 @@ enum MainMenuBuilder {
     private static func makeFileMenu() -> NSMenu {
         let menu = NSMenu(title: String(localized: "File"))
         menu.addItem(withTitle: String(localized: "Add Files…"), action: #selector(AppDelegate.showAddFiles(_:)), keyEquivalent: "o")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: String(localized: "Save Subtitles"), action: #selector(MainWindowController.saveSubtitles(_:)), keyEquivalent: "s")
+        menu.addItem(.separator())
         menu.addItem(withTitle: String(localized: "Start"), action: #selector(MainWindowController.startQueue(_:)), keyEquivalent: "r")
         menu.addItem(withTitle: String(localized: "Stop"), action: #selector(MainWindowController.stopQueue(_:)), keyEquivalent: ".")
+        menu.addItem(withTitle: String(localized: "Clear Finished"), action: #selector(MainWindowController.clearFinished(_:)), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: String(localized: "Close Window"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         return menu
@@ -72,12 +76,22 @@ enum MainMenuBuilder {
         menu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         menu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         menu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        menu.addItem(withTitle: "Delete", action: #selector(NSText.delete(_:)), keyEquivalent: "")
         menu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         return menu
     }
 
     private static func makeViewMenu() -> NSMenu {
         let menu = NSMenu(title: String(localized: "View"))
+        let sidebar = menu.addItem(
+            withTitle: String(localized: "Toggle Sidebar"), action: #selector(NSSplitViewController.toggleSidebar(_:)), keyEquivalent: "s"
+        )
+        sidebar.keyEquivalentModifierMask = [.command, .control]
+        let inspector = menu.addItem(
+            withTitle: String(localized: "Toggle Inspector"), action: #selector(NSSplitViewController.toggleInspector(_:)), keyEquivalent: "i"
+        )
+        inspector.keyEquivalentModifierMask = [.command, .option]
+        menu.addItem(.separator())
         let player = menu.addItem(
             withTitle: String(localized: "Hide Player"), action: #selector(MainWindowController.togglePlayer(_:)), keyEquivalent: "p"
         )
