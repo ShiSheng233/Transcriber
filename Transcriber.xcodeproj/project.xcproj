@@ -34,6 +34,7 @@
             "Features/Activity/ActivityViewModel.swift",
             "Features/JobDetail/JobDetailViewModel.swift",
             "Features/JobDetail/VideoFramesViewModel.swift",
+            "Features/JobInspector/JobInspectorContent.swift",
             "Features/JobQueue/JobQueueViewModel.swift",
             "Features/Settings/SettingsViewModel.swift",
             "Features/Settings/ShortcutsViewModel.swift",
