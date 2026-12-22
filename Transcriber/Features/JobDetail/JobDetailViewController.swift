@@ -9,6 +9,18 @@ import AppKit
 final class JobDetailViewController: NSViewController {
     private let viewModel: JobDetailViewModel
     private let playerView = AVPlayerView()
+    /// Over the player when AVFoundation cannot play the file (MKV, WebM…),
+    /// which the app can still transcribe.
+    private let playerNote = NSTextField(wrappingLabelWithString: "")
+    private var itemStatusObservation: NSKeyValueObservation?
+    /// Covers AVKit's audio artwork, which the low player of an audio file
+    /// would cut in half, leaving the controls on the window's background.
+    private let audioBackdrop = NSBox()
+    /// Files dropped anywhere on the pane.
+    var onDropFiles: ([URL]) -> Void = { _ in }
+    /// The empty pane's Add Files button.
+    var onAddFiles: () -> Void = {}
+    private var isQueueEmpty = true
     private let subtitleOverlay = SubtitleOverlayView()
     private let player = AVPlayer()
     let editorView: SubtitleEditorView
@@ -19,9 +31,9 @@ final class JobDetailViewController: NSViewController {
         labels: [String(localized: "Edit"), String(localized: "Translate")], trackingMode: .selectOne, target: nil, action: nil
     )
     private let modeBar = NSStackView()
+    let issueBanner = JobIssueBanner()
     /// Pauses at the end of the line being played by Play Line.
     private var lineEndObserver: Any?
-    private let placeholderLabel = NSTextField(labelWithString: "")
     private let emptyState = EmptyStateView(
         symbolName: "captions.bubble",
         title: String(localized: "No File Selected"),
@@ -84,14 +96,27 @@ final class JobDetailViewController: NSViewController {
         // analysis service whose overlay logs Auto Layout conflicts.
         playerView.allowsVideoFrameAnalysis = false
         if let overlay = playerView.contentOverlayView {
+            audioBackdrop.boxType = .custom
+            audioBackdrop.borderWidth = 0
+            audioBackdrop.fillColor = .windowBackgroundColor
+            audioBackdrop.frame = overlay.bounds
+            audioBackdrop.autoresizingMask = [.width, .height]
+            overlay.addSubview(audioBackdrop)
             subtitleOverlay.frame = overlay.bounds
             subtitleOverlay.autoresizingMask = [.width, .height]
             overlay.addSubview(subtitleOverlay)
+            playerNote.stringValue = String(localized: "macOS cannot play this file, so there is no preview.")
+            playerNote.alignment = .center
+            playerNote.isSelectable = false
+            playerNote.isHidden = true
+            playerNote.translatesAutoresizingMaskIntoConstraints = false
+            overlay.addSubview(playerNote)
+            NSLayoutConstraint.activate([
+                playerNote.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+                playerNote.topAnchor.constraint(equalTo: overlay.topAnchor, constant: 12),
+                playerNote.widthAnchor.constraint(lessThanOrEqualTo: overlay.widthAnchor, constant: -40),
+            ])
         }
-
-        placeholderLabel.textColor = .secondaryLabelColor
-        placeholderLabel.alignment = .center
-        placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
 
         splitView.delegate = self
         splitView.isVertical = false
@@ -108,7 +133,7 @@ final class JobDetailViewController: NSViewController {
         modeControl.setToolTip(String(localized: "Translate writes a new file next to this one; the original stays."), forSegment: 1)
         modeBar.setViews([modeControl], in: .leading)
         modeBar.edgeInsets = NSEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
-        let content = NSStackView(views: [modeBar, splitView])
+        let content = NSStackView(views: [modeBar, issueBanner, splitView])
         content.orientation = .vertical
         content.spacing = 0
         content.detachesHiddenViews = true
@@ -117,12 +142,14 @@ final class JobDetailViewController: NSViewController {
         modeBar.setHuggingPriority(.required, for: .vertical)  // a stack view's own hugging
         splitView.setContentHuggingPriority(.defaultLow, for: .vertical)
         content.translatesAutoresizingMaskIntoConstraints = false
+        issueBanner.isHidden = true
         modeBar.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
+        issueBanner.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
         splitView.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
 
-        let container = NSView()
+        let container = FileDropView()
+        container.onDrop = { [weak self] urls in self?.onDropFiles(urls) }
         container.addSubview(content)
-        container.addSubview(placeholderLabel)
         container.addSubview(emptyState)
         NSLayoutConstraint.activate([
             // Below the toolbar: the window has a full-size content view.
@@ -137,9 +164,6 @@ final class JobDetailViewController: NSViewController {
             playerMinimumHeight,
             waveformView.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.waveformMinimumHeight),
             editorView.heightAnchor.constraint(greaterThanOrEqualToConstant: 240),
-            placeholderLabel.centerXAnchor.constraint(equalTo: editorView.centerXAnchor),
-            placeholderLabel.centerYAnchor.constraint(equalTo: editorView.centerYAnchor, constant: -40),
-            placeholderLabel.widthAnchor.constraint(lessThanOrEqualTo: editorView.widthAnchor, constant: -40),
             container.widthAnchor.constraint(greaterThanOrEqualToConstant: 420),
         ])
         view = container
@@ -198,15 +222,17 @@ final class JobDetailViewController: NSViewController {
     private func render() {
         if viewModel.playerURL != displayedPlayerURL {
             displayedPlayerURL = viewModel.playerURL
-            player.replaceCurrentItem(with: viewModel.playerURL.map { AVPlayerItem(url: $0) })
+            load(viewModel.playerURL)
         }
+        audioBackdrop.isHidden = !viewModel.isAudioOnly
+        playerNote.textColor = viewModel.isAudioOnly ? .secondaryLabelColor : .white
         renderTopArea()
         emptyState.isHidden = viewModel.hasSelection
+        renderEmptyState()
         splitView.isHidden = !viewModel.hasSelection
         modeBar.isHidden = !viewModel.hasSelection || viewModel.subtitleMode == nil
         modeControl.selectedSegment = viewModel.subtitleMode == .translate ? 1 : 0
-        placeholderLabel.stringValue = viewModel.subtitlesPlaceholder ?? ""
-        placeholderLabel.isHidden = !viewModel.hasSelection || viewModel.subtitlesPlaceholder == nil
+        editorView.setPlaceholder(viewModel.subtitlesPlaceholder)
         subtitleOverlay.text = viewModel.isAudioOnly ? nil : viewModel.currentSubtitle
         editorView.setActionBarVisible(viewModel.showsEditingTools)
         renderWaveform()
@@ -252,6 +278,45 @@ final class JobDetailViewController: NSViewController {
         view.needsLayout = true
     }
 
+    /// An empty queue asks for files; with files in it, for a selection.
+    func setQueueIsEmpty(_ isEmpty: Bool) {
+        guard isEmpty != isQueueEmpty else { return }
+        isQueueEmpty = isEmpty
+        renderEmptyState()
+    }
+
+    private func renderEmptyState() {
+        if isQueueEmpty {
+            emptyState.update(
+                symbolName: "waveform.badge.plus",
+                title: String(localized: "Add Files to Subtitle"),
+                message: String(localized: "Drop audio or video to transcribe, or SRT and VTT subtitles to edit or translate.")
+            )
+            emptyState.setAction(title: String(localized: "Add Files…")) { [weak self] in self?.onAddFiles() }
+        } else {
+            emptyState.update(
+                symbolName: "captions.bubble",
+                title: String(localized: "No File Selected"),
+                message: String(localized: "Select a file in the list to play it with its subtitles.")
+            )
+            emptyState.setAction(title: nil)
+        }
+    }
+
+    private func load(_ url: URL?) {
+        clearPlaybackEnd()
+        playerNote.isHidden = true
+        let item = url.map { AVPlayerItem(url: $0) }
+        itemStatusObservation = item?.observe(\.status) { [weak self] item, _ in
+            let failed = item.status == .failed
+            Task { @MainActor in
+                guard let self, self.displayedPlayerURL == url else { return }
+                self.playerNote.isHidden = !failed
+            }
+        }
+        player.replaceCurrentItem(with: item)
+    }
+
     private func renderWaveform() {
         let shows = viewModel.showsWaveform && viewModel.hasSelection
         if shows, displayLink == nil, view.window != nil {
@@ -277,6 +342,8 @@ final class JobDetailViewController: NSViewController {
     @objc private func modeChanged(_ sender: NSSegmentedControl) {
         editorView.commitPendingText()
         viewModel.switchMode(to: sender.selectedSegment == 1 ? .translate : .edit)
+        // The shown job decides the mode; it may not change (no language model yet).
+        sender.selectedSegment = viewModel.subtitleMode == .translate ? 1 : 0
     }
 
     // MARK: Playback commands
@@ -294,20 +361,31 @@ final class JobDetailViewController: NSViewController {
     /// Plays one of the editor's ranges and pauses at its end.
     func play(_ range: SubtitleEditorViewModel.PlaybackRange) {
         guard let (start, end) = viewModel.editor.playbackRange(range), player.currentItem != nil else { return }
-        if let lineEndObserver {
-            player.removeTimeObserver(lineEndObserver)
-        }
+        clearPlaybackEnd()
         let endTime = CMTime(seconds: end.seconds, preferredTimescale: 1_000)
         lineEndObserver = player.addBoundaryTimeObserver(forTimes: [NSValue(time: endTime)], queue: .main) { [weak self] in
             MainActor.assumeIsolated {
                 self?.player.pause()
+                self?.clearPlaybackEnd()
             }
         }
-        player.seek(to: CMTime(seconds: start.seconds, preferredTimescale: 1_000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.player.play()
-            }
+        player.seek(to: CMTime(seconds: start.seconds, preferredTimescale: 1_000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            guard finished else { return }  // another seek took over
+            Task { @MainActor in self?.player.play() }
         }
+    }
+
+    /// Forgets where Play Line stops. Left in place, it would pause later
+    /// playback at that time, even in another file.
+    private func clearPlaybackEnd() {
+        if let lineEndObserver {
+            player.removeTimeObserver(lineEndObserver)
+        }
+        lineEndObserver = nil
+    }
+
+    func pausePlayback() {
+        player.pause()
     }
 
     /// Space: pause, or play on from the playhead.
@@ -316,10 +394,7 @@ final class JobDetailViewController: NSViewController {
         if player.rate > 0 {
             player.pause()
         } else {
-            if let lineEndObserver {
-                player.removeTimeObserver(lineEndObserver)
-                self.lineEndObserver = nil
-            }
+            clearPlaybackEnd()
             player.play()
         }
     }
@@ -345,6 +420,7 @@ final class JobDetailViewController: NSViewController {
     }
 
     func seek(to seconds: Double) {
+        clearPlaybackEnd()
         player.seek(to: CMTime(seconds: seconds, preferredTimescale: 1_000), toleranceBefore: .zero, toleranceAfter: .zero)
         viewModel.playbackTimeChanged(to: seconds)
     }

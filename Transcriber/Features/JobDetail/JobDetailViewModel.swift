@@ -154,6 +154,8 @@ final class JobDetailViewModel {
     /// What timing reads from the media: the waveform in timing mode, the
     /// video's frames whenever the video or the waveform is shown.
     private func updateLoadedMedia() {
+        if playerURL == nil { editor.resetPlayback() }
+        if !showsWaveform { editor.cancelTimingPreview() }
         waveform.show(showsWaveform ? mediaURL : nil)
         videoFrames.show(showsPlayerArea ? mediaURL : nil)
     }
@@ -183,9 +185,12 @@ final class JobDetailViewModel {
         subtitleMode = JobQueueViewModel.subtitleMode(of: job)
         let isEditable = job.status == .completed && !job.outputURLs.isEmpty
         if shownJobID != job.id {
+            // Switching Edit/Translate for the same movie keeps the player item.
+            let position = playerURL == job.mediaURL ? editor.playbackPosition : nil
             shownJobID = job.id
             mediaURL = job.mediaURL
             editor.load(job.segments, originalLines: job.linesBeforeLanguageModel, isEditable: isEditable)
+            if let position { editor.playbackTimeChanged(to: position, isPlaying: false) }
             updateLoadedMedia()
         } else {
             editor.follow(job.segments, originalLines: job.linesBeforeLanguageModel, isEditable: isEditable)
@@ -206,7 +211,7 @@ final class JobDetailViewModel {
     }
 
     func playbackTimeChanged(to seconds: Double, isPlaying: Bool = false) {
-        guard seconds.isFinite else { return }
+        guard playerURL != nil, seconds.isFinite, seconds <= AudioTime.maximumSubtitleTime.seconds else { return }
         editor.playbackTimeChanged(to: AudioTime(seconds: max(seconds, 0)), isPlaying: isPlaying)
     }
 }

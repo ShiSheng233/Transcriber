@@ -147,6 +147,42 @@ final class JobDetailViewModelTests {
         #expect(detail.currentSubtitle == nil)
     }
 
+    @Test func pausedSubtitleFollowsEditsUndoAndMediaChanges() {
+        let detail = makeViewModel()
+        let undoManager = UndoManager()
+        detail.editor.undoManager = undoManager
+        detail.show(Self.editingJob())
+        detail.playbackTimeChanged(to: 2.5)
+        detail.editor.select([0])
+        undoManager.step { detail.editor.delete() }
+        #expect(detail.currentSubtitle == "two")
+        #expect(detail.editor.playingIndex == 0)
+        undoManager.step { detail.editor.delete() }
+        #expect(detail.currentSubtitle == nil)
+        undoManager.undo()
+        #expect(detail.currentSubtitle == "two")
+        detail.show(Self.editingJob())
+        #expect(detail.editor.playingIndex == 1)
+        detail.show(Self.editingJob(mediaURL: Self.mediaURL.appendingPathExtension("mov")))
+        #expect(detail.currentSubtitle == nil)
+        #expect(detail.editor.playbackTime == .zero)
+    }
+
+    @Test func unloadingThePlayerClearsItsPositionAndAnyUncommittedDrag() {
+        let detail = makeViewModel()
+        detail.show(Self.editingJob())
+        detail.toggleTimingMode()
+        detail.editor.select([0])
+        detail.playbackTimeChanged(to: 2.5)
+        detail.editor.previewShift(by: AudioTime(seconds: 1))
+        detail.toggleTimingMode()
+        #expect(detail.editor.timingPreview == nil)
+        detail.togglePlayer()
+        detail.playbackTimeChanged(to: 2.5)
+        #expect(detail.editor.playbackTime == .zero)
+        #expect(detail.currentSubtitle == nil)
+    }
+
     @Test func theShownJobsLanguageIsTheSpellCheckers() {
         let detail = makeViewModel()
         detail.show(Self.editingJob(), subtitleLanguage: "en")
