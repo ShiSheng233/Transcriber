@@ -37,11 +37,8 @@ struct ProofreadingPlan: Equatable {
             skippedCount = 0
             return
         }
-        var originalIndexByTimes: [JobQueue.TimeRange: Int] = [:]
-        for (index, line) in originals.enumerated() where originalIndexByTimes[JobQueue.TimeRange(line)] == nil {
-            originalIndexByTimes[JobQueue.TimeRange(line)] = index
-        }
-        let found = chosen.compactMap { originalIndexByTimes[JobQueue.TimeRange(lines[$0])] }
+        let matches = SubtitleSources.exactIndices(of: lines, in: originals)
+        let found = chosen.compactMap { matches[$0] }
         target = .originals
         segments = originals
         self.lineIndices = Array(Set(found)).sorted()

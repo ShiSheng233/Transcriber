@@ -41,10 +41,11 @@ public struct FileIntake: Equatable, Sendable {
     public init(_ urls: [URL]) {
         var media: [URL] = []
         var subtitles: [URL] = []
+        var seen = Set<URL>()
         for url in urls {
             let (foundMedia, foundSubtitles) = Self.files(in: url)
-            media += foundMedia
-            subtitles += foundSubtitles
+            media += foundMedia.filter { seen.insert($0.standardizedFileURL).inserted }
+            subtitles += foundSubtitles.filter { seen.insert($0.standardizedFileURL).inserted }
         }
         var claimedSubtitles: Set<URL> = []
         for mediaURL in media {
@@ -73,8 +74,9 @@ public struct FileIntake: Equatable, Sendable {
             let fileExtension = url.pathExtension.lowercased()
             return (mediaExtensions.contains(fileExtension) ? [url] : [], SubtitleParser.fileExtensions.contains(fileExtension) ? [url] : [])
         }
-        let enumerator = FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        let enumerator = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles])
         let files = ((enumerator?.allObjects as? [URL]) ?? [])
+            .filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
             .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
         let media = files.filter { mediaExtensions.contains($0.pathExtension.lowercased()) }
         let subtitles = files.filter { SubtitleParser.fileExtensions.contains($0.pathExtension.lowercased()) && !isEarlierTranslation($0) }
@@ -100,12 +102,13 @@ public struct FileIntake: Equatable, Sendable {
     private static func sibling(ofStem stem: URL, withExtensions extensions: Set<String>) -> URL? {
         let folder = stem.deletingLastPathComponent()
         let name = stem.lastPathComponent
-        let candidates = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        let candidates = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey])) ?? []
         // Rebuilt from `folder`: the listing may spell it differently
         // (/private/var for /var), and URLs are compared by path.
         return candidates
-            .map { folder.appendingPathComponent($0.lastPathComponent) }
             .filter { $0.deletingPathExtension().lastPathComponent == name && extensions.contains($0.pathExtension.lowercased()) }
+            .filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
+            .map { folder.appendingPathComponent($0.lastPathComponent) }
             .min { $0.lastPathComponent < $1.lastPathComponent }
     }
 }

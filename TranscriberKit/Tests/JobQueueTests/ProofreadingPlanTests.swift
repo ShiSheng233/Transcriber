@@ -34,6 +34,12 @@ struct ProofreadingPlanTests {
         #expect(plan.corrections(from: [1: "ゆいちゃん"]).isEmpty)  // unchanged is not a correction
     }
 
+    @Test func choosingTheSecondSimultaneousSpeakerProofreadsOnlyThatOriginal() {
+        let plan = ProofreadingPlan(chosen: [1], of: [Self.line(0, "one"), Self.line(0, "two")],
+                                    originals: [Self.line(0, "一"), Self.line(0, "二")])
+        #expect(plan.lineIndices == [1])
+    }
+
     @Test func onlyTranslatedTranscriptsCanBeProofread() throws {
         let subtitles = Job(editing: URL(fileURLWithPath: "/tmp/a.srt"), mediaURL: nil, lines: [])
         #expect(!JobQueue.canProofread(subtitles))

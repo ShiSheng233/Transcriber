@@ -168,6 +168,9 @@ struct JobQueueTests {
         #expect(job.status == .completed)
         #expect(job.warning?.contains("credits") == true)
         #expect(job.segments.count == 6)
+        #expect(job.linesBeforeLanguageModel.isEmpty)
+        #expect(!job.writesOriginalLines)
+        #expect(job.translationLanguage == nil)
         #expect(!job.segments.contains { $0.text.hasPrefix("EN: ") })
     }
 }
@@ -725,6 +728,11 @@ struct RetranscriptionTests {
         #expect(result.untranslatedCount == nil)
         // The same model on the same audio hears the same words.
         #expect(newLines.map(\.text).joined() == job.segments[1...2].map(\.text).joined())
+        var edited = job.segments
+        edited[2].text = "Keep this manual edit"
+        let sparse = try await queue.retranscribe([1, 3], of: edited, in: job.id, model: nil, configuration: configuration)
+        #expect(sparse.lines.contains(edited[2]))
+        #expect(!sparse.newLineIndices.contains { sparse.lines[$0] == edited[2] })
         while await engine.isLoaded {
             try await Task.sleep(for: .milliseconds(50))  // freed once the idle queue is done with it
         }
