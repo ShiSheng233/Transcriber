@@ -288,19 +288,23 @@ queued → loadingModel → decodingAudio → detectingSpeech → transcribing(p
 
 `JobStatus` 是 enum，ViewModel 把它映射为行标题、进度与按钮可用性。
 
-**活动日志**：`JobQueue.logs()` 先重放历史再推送新条目（模型载入的引擎/权重/大小/耗时、音频时长、VAD 语音段、每个 chunk、合并、速度、LLM 批次、写出的文件、失败）。管线进度按顺序处理完才继续，日志不会乱序。App 侧边栏底部是状态栏（转圈、最新一步、队列位置、日志按钮），Window ▸ Activity（⌥⌘L）显示完整日志。
+**活动日志**：`JobQueue.logs()` 先重放历史再推送新条目（模型载入的引擎/权重/大小/耗时、音频时长、VAD 语音段、每个 chunk、合并、速度、LLM 批次、写出的文件、失败）。管线进度按顺序处理完才继续，日志不会乱序。App 侧边栏底部是状态栏（转圈、最新一步、队列位置、日志按钮），Window ▸ Activity（⌥⌘L）显示完整日志：顶部是正在进行的步骤和进度，下面按文件分组列出条目；工具栏可切换范围（All / Steps / Issues）、搜索、复制和清空。滚到底部时跟随新条目，向上翻看时停住，用 Latest 按钮回到最新。
 
 **两条线**：识别一次只跑一个文件（已经占满 GPU）；识别完、需要 LLM 的文件交给另一条线，LLM 步骤按顺序一次一个，与下一个文件的识别同时进行。还有文件等着识别时模型保持加载，没有了才卸载（下一个文件约 0.5 s 重新加载）。编辑器里的“重新转写”与队列的识别共用同一把锁，不会同时抢 GPU。停止会把两条线上的任务都放回队列（LLM 已完成的批次在缓存里，重跑不再花钱）；取消只作用于那一个文件，无论它在哪条线上。
 
 队列在工作期间用 FFmpeg 预解码下一份媒体，追加、移除或取消任务时重新选择预读文件。30 分钟以内的音频放在内存，长音频和未知时长音频写入临时文件，最多 8 小时且不超过可用磁盘空间的一半。超过预算、源文件变化或预读失败时，轮到任务再正常解码。停止队列会取消预读。
 
-关闭主窗口会保留任务和未保存的编辑。点击 Dock 图标或选择 Window › Show Main Window 可重新打开，退出应用时才会提示保存并停止队列。活动窗口默认显示详细日志。
+关闭主窗口会保留任务和未保存的编辑。点击 Dock 图标或选择 Window › Show Main Window 可重新打开，退出应用时才会提示保存；有文件正在处理时退出还会再确认一次。关闭主窗口会暂停播放。活动窗口默认显示全部条目。
+
+**检查器**（右侧面板，View › Toggle Inspector ⌥⌘I，`JobInspectorViewController`）：所选文件的状态、进度、模型和写出的文件，主按钮是当前该做的下一步（Start / Cancel / Try Again / Save / Translate / Show in Finder，由 `JobInspectorContent` 从任务推出），下面是对所选行的重新识别、重翻和校对，发的是菜单的同一个 action。没选文件时显示整个队列。
+
+**失败与重试**：预览上方的横幅（`JobIssueBanner`）显示失败原因或被跳过的 LLM 步骤。失败或取消的任务可用 Try Again 重跑（`JobQueueViewModel.retry`）；字幕已生成但写文件失败时改为 Save Again，不重复识别。移除有未保存编辑的文件会先询问。输出文件名不会占用列表中其他任务读写的文件，必要时写成“名字 (2)”。
 
 **编辑器命令**：Retranscribe Selected Lines（⌥⌘R）重新识别选中行覆盖的时间段（前后各多解码 1 s 作上下文，保留中点落在该段内的新字幕并裁到段内），替换这些行；这个文件走过 LLM 且 LLM 开着时，新行再送去翻译。Retranslate Selected Lines（⇧⌘R）与 Proofread Selected Lines（⇧⌘P）见 §10 Phase 3。队列里右键 › Recognition Model 给等待中的文件换模型；已结束的文件变为 Transcribe Again With，换模型重新识别（有未保存的编辑时不可用）。
 
 选段重新转写只保留所选音频和两侧上下文。较靠后的片段优先用 FFmpeg 按音频时间戳定位，从片段前 2 s 开始让解码器和重采样器进入稳定状态。定位失败、附近有时间戳断点或使用 `joinFrames` 时从头顺序解码，读到片段结束即可。
 
-**编辑器（参照 Aegisub）**：编辑面板自上而下是操作栏、编辑框、网格；调时间模式下波形取代视频画面显示在上半区（播放器继续放声音，可以只看波形调时间）。操作栏默认收起，从窗口工具栏右上角的 Editing Tools 按钮（View › Show Editing Tools ⌥⌘E）打开，和播放器开关一样全局记住。操作栏的按钮与菜单项发同一个 action，由 `MainWindowController.isCommandEnabled` 统一判断可用；分组：行（插入、删除、拆分▾、合并▾、交换）、时间（设起点/终点到播放头、平移到播放头、连续▾、Shift Times…、Adjust Timing…）、播放（Play Line、播放▾）、选择（Select Lines…、查找替换、Check Consistency…），右侧两个开关：调时间模式、原文列。焦点在网格上时（不论是否开调时间模式，只要有媒体）Space 播放/暂停，Q/E/D/W/S 同波形上的播放键，发的是菜单的同一个 action（`SubtitleEditorMenu.playbackKeyAction`）；网格关掉了按字母跳行（type select），↑↓ 仍是表格自己的换行；编辑框和时间字段里照常打字。
+**编辑器（参照 Aegisub）**：编辑面板自上而下是操作栏、编辑框、网格；调时间模式下波形取代视频画面显示在上半区（播放器继续放声音，可以只看波形调时间）。操作栏默认收起，从窗口工具栏右上角的 Editing Tools 按钮（View › Show Editing Tools ⌥⌘E）打开，和播放器开关一样全局记住。操作栏的按钮与菜单项发同一个 action，由 `MainWindowController.isCommandEnabled` 统一判断可用；分组：行（插入、删除、拆分▾、合并▾、交换）、时间（设起点/终点到播放头、平移到播放头、连续▾、Shift Times…、Adjust Timing…）、播放（Play Line、播放▾）、选择（Select Lines…、查找替换、Check Consistency…）。查找替换（⌘F，`FindReplaceBar`）是编辑框与网格之间的一条栏，不用 sheet，找到的行始终可见、可直接编辑，右侧两个开关：调时间模式、原文列。焦点在网格上时（不论是否开调时间模式，只要有媒体）Space 播放/暂停，Q/E/D/W/S 同波形上的播放键，发的是菜单的同一个 action（`SubtitleEditorMenu.playbackKeyAction`）；网格关掉了按字母跳行（type select），↑↓ 仍是表格自己的换行，Return 编辑所选行的文字，Delete 删除所选行；编辑框和时间字段里照常打字。
 - **识别置信度**：没通过 Whisper 自身检查的行在网格里行号标橙，悬停显示 avg log prob、no speech、压缩比；Select Lines 可按它筛选，再批量重新识别或重翻。
 - **调时间模式**（View › Timing Mode ⌥⌘A，默认关，全局记住）：关着时不显示波形也不读取。开着时上半区显示波形而不是视频（即使播放器被隐藏也照样载入声音）：拖活动行两端调时间（⇧ 带动相接的邻行，⌥ 关吸附；吸附到 6 pt 内的邻行边、播放头、语音边界：转写过的文件用识别时存下的 VAD 语音段，字幕文件用波形响度），拖行中间平移所选行，松手才写入、一步撤销；拖动时网格与时间字段实时跟随。单击定位，点行号条选行；⌥/⌘ 滚动或捏合缩放（10–2000 pt/s），播放时整页翻。焦点在波形上时 Space 播放/暂停，Q/E/D/W 播放起点前/后、终点前/后 500 ms，S 播放选区（网格有焦点时同样可用），↑↓ 换行，←→ 移播放头 0.1 s（⇧ 1 s）。播放头用 display link 每帧刷新。读不出波形时显示原因（文件不在了，或读不出声音）和 Try Again 按钮，重新载入（`WaveformViewModel.retry()`；`WaveformLoader` 只缓存读成功的波形，所以会重新解码），比如外接硬盘重新接上之后。
 - **语谱图**（View › Show Spectrogram ⌥⌘S，默认关，全局记住；参照 Aegisub 的频谱模式）：调时间模式里用语谱图代替波形峰值，行、选区、播放头、语音段照常画在上面；算好之前先显示峰值。配色是 magma（感知均匀），深色模式由暗到亮，浅色模式反过来由浅到深，最安静的部分渐隐成背景；显示范围 −100…−20 dB（Audacity 默认）。`SpectrogramRenderer` 两级缓存：每 512 列一张固定的 tile（任何缩放都复用），再按当前可见范围合成一张屏幕像素大小的图，只有播放头动时直接复用。
@@ -328,6 +332,8 @@ Transcriber/
 ├─ Features/
 │   ├─ JobQueue/       JobQueueViewController, JobQueueViewModel, JobRowView
 │   ├─ JobDetail/      JobDetailViewController, JobDetailViewModel（播放器 + 字幕列表同步高亮）, VideoFramesViewModel（视频帧与关键帧）
+│   ├─ JobInspector/   JobInspectorViewController, JobInspectorContent（右侧检查器：状态与下一步操作）
+│   ├─ Activity/       ActivityWindowController, ActivityViewModel（活动日志窗口与侧边栏状态栏）
 │   ├─ SubtitleEditor/ 编辑面板：操作栏、编辑框、网格、菜单定义、Shift Times / Adjust Timing / Select Lines / 查找替换 / 拼写检查
 │   ├─ Waveform/       WaveformView, WaveformViewModel（调时间模式的波形）, SpectrogramRenderer, SpectrogramColormap（语谱图）
 │   ├─ Settings/       SettingsWindowController, SettingsViewModel（模式、语言、导出格式、VAD/解码高级参数）, ShortcutsViewModel（快捷键一览）
