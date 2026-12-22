@@ -1,5 +1,7 @@
 import Foundation
 import JobQueue
+import LLMTranslation
+import SubtitleExport
 import Testing
 import TranscriberCore
 
@@ -48,6 +50,15 @@ final class SettingsViewModelEngineTests {
         #expect(viewModel.modelStatuses.map(\.isReady) == [true, true])
         viewModel.setEngine(.mlx)
         #expect(viewModel.modelStatuses.map(\.isReady) == [false, true])
+        let mlx = model.appendingPathComponent("mlx", isDirectory: true)
+        try FileManager.default.createDirectory(at: mlx, withIntermediateDirectories: true)
+        try Data().write(to: mlx.appendingPathComponent("config.json"))
+        #expect(viewModel.modelStatuses.first?.isReady == false)
+        try Data().write(to: mlx.appendingPathComponent("model.safetensors"))
+        #expect(viewModel.modelStatuses.first?.isReady == true)
+        try FileManager.default.removeItem(at: model.appendingPathComponent("tokenizer.json"))
+        #expect(viewModel.modelStatuses.first?.isReady == false)
+        #expect(viewModel.modelStatuses.first?.detail.contains("tokenizer.json") == true)
     }
 
     @Test func cohereSettingsApplyToNewJobsAndModelChangesAndSurviveReload() throws {
@@ -105,6 +116,195 @@ final class SettingsViewModelEngineTests {
         #expect(!viewModel.modelStatuses.map(\.detail).contains("vad/whisper-vad-asmr.onnx"))
     }
 
+    @Test func mediaIntakePicksUpInstallationAndRemovalAtTheSamePath() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = SettingsStore(userDefaults: defaults)
+        store.update {
+            $0.modelsDirectory = folder
+            $0.modelID = "preferred"
+        }
+        let library = ModelLibrary(settingsStore: store)
+        let viewModel = SettingsViewModel(store: store, apiKeyStore: KeysInMemory(), library: library)
+        #expect(library.selectedModel == nil)
+        #expect(viewModel.modelStatuses.map(\.isReady) == [false])
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        library.reloadIfFolderChanged()
+        #expect(viewModel.hasNoModels)
+
+        for id in ["fallback", "preferred"] {
+            let directory = folder.appendingPathComponent(id)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let json = #"{"id":"\#(id)","name":"Test","language":"ja","task":"transcribe","llm_mode":"translate"}"#
+            try Data(json.utf8).write(to: directory.appendingPathComponent(ModelCatalog.configurationFileName))
+            library.reloadIfFolderChanged()
+            #expect(library.selectedModel?.id == id)
+        }
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("preferred"))
+        library.reloadIfFolderChanged()
+        #expect(library.selectedModel?.id == "fallback")
+        #expect(store.settings.modelID == "preferred")
+        try FileManager.default.removeItem(at: folder)
+        library.reloadIfFolderChanged()
+        #expect(library.selectedModel == nil)
+        #expect(library.models.isEmpty)
+    }
+
+    @Test func unknownSettingsDoNotDiscardTheOutputLocationOrUsableFormats() {
+        let saved = #"{"modelID":"mine","backend":"obsolete","cohereLanguage":"unknown","formats":["ass","removed","ass"],"outputDirectory":"file:///tmp/subtitles/","concurrentChunkCount":0,"llm":{"glossary":"a=b"}}"#
+        defaults.set(Data(saved.utf8), forKey: "AppSettings")
+        let settings = SettingsStore(userDefaults: defaults).settings
+        #expect(settings.modelID == "mine")
+        #expect(settings.outputDirectory == URL(string: "file:///tmp/subtitles/"))
+        #expect(settings.formats == [.ass])
+        #expect(settings.concurrentChunkCount == 1)
+        #expect(settings.llm.glossary == "a=b")
+    }
+
+    @Test func aSavedJobMustHaveAtLeastOneOutput() {
+        defaults.set(Data(#"{"formats":[]}"#.utf8), forKey: "AppSettings")
+        let store = SettingsStore(userDefaults: defaults)
+        #expect(store.settings.formats == [.srt])
+        let viewModel = settingsViewModel(store: store, keys: KeysInMemory())
+        viewModel.setFormat(.vtt, isEnabled: true)
+        viewModel.setFormat(.srt, isEnabled: false)
+        viewModel.setFormat(.vtt, isEnabled: false)
+        let restored = SettingsStore(userDefaults: defaults)
+        #expect(restored.settings.queueConfiguration(apiKeys: KeysInMemory()).output.formats == [.vtt])
+    }
+
+    @Test func invalidServiceCannotReceiveTheKeyOrReuseRestoredLLMSettings() {
+        let saved = #"{"llm":{"baseURL":"file:///tmp","model":"old","isEnabled":true,"glossary":"a=b"}}"#
+        defaults.set(Data(saved.utf8), forKey: "AppSettings")
+        let store = SettingsStore(userDefaults: defaults)
+        let viewModel = settingsViewModel(store: store, keys: KeysInMemory())
+        #expect(!store.settings.llm.isEnabled)
+        #expect(store.settings.llm.glossary == "a=b")
+        for url in ["https:///v1", "https://user@localhost/v1", "https://localhost:99999/v1", "https://localhost/v1#fragment"] {
+            #expect(!viewModel.setLLMBaseURL(text: url))
+        }
+        #expect(store.settings.llm.baseURL == LLMSettings.defaults.baseURL)
+    }
+
+    @Test func openRouterKeyIsRestrictedToItsHTTPSOrigin() throws {
+        let legacy = try APIKeyAccount.name(for: LLMSettings.defaults.baseURL)
+        #expect(legacy == "openrouter")
+        for address in ["https://notopenrouter.ai", "https://openrouter", "https://sub.openrouter.ai", "https://openrouter.ai:8443", "http://openrouter.ai"] {
+            let url = try #require(URL(string: address))
+            #expect(try APIKeyAccount.name(for: url) != legacy)
+        }
+    }
+
+    @Test func failedKeyUpdatesLeaveThePreviousCredentialUsable() throws {
+        let store = SettingsStore(userDefaults: defaults)
+        let keys = KeysInMemory()
+        let url = store.settings.llm.baseURL
+        try keys.save("previous", for: url)
+        let viewModel = settingsViewModel(store: store, keys: keys)
+        keys.writeError = .saveFailed(-1)
+        viewModel.setAPIKey("replacement")
+        #expect(viewModel.apiKeyProblem != nil)
+        #expect(viewModel.apiKey == "previous")
+        keys.writeError = .deleteFailed(-1)
+        viewModel.setAPIKey("")
+        #expect(viewModel.apiKeyProblem != nil)
+        #expect(viewModel.apiKey == "previous")
+        keys.writeError = nil
+        for invalid in ["https://localhost", "line\nsecond"] {
+            viewModel.setAPIKey(invalid)
+            #expect(viewModel.apiKeyProblem != nil)
+            #expect(try keys.read(for: url) == "previous")
+        }
+        viewModel.setAPIKey(" replacement ")
+        #expect(viewModel.apiKeyProblem == nil)
+        #expect(try keys.read(for: url) == "replacement")
+        viewModel.setAPIKey("")
+        #expect(try keys.read(for: url) == "")
+    }
+
+    @Test func unavailableKeychainDoesNotTurnIntoAnEmptyCredential() async throws {
+        let store = SettingsStore(userDefaults: defaults)
+        let keys = KeysInMemory()
+        try keys.save("stored", for: store.settings.llm.baseURL)
+        keys.readError = .readFailed(-1)
+        _ = store.settings.queueConfiguration(apiKeys: keys)
+        #expect(keys.readCount == 0)
+        let viewModel = settingsViewModel(store: store, keys: keys)
+        viewModel.setAPIKey("")
+        #expect(viewModel.apiKeyProblem != nil)
+        viewModel.setModel("test")
+        viewModel.setLLMEnabled(true)
+        #expect(store.settings.queueConfiguration(apiKeys: keys).llm?.keyReadError != nil)
+        viewModel.loadModels()
+        guard case .failed = viewModel.modelListState else {
+            Issue.record("Failed read should block the model request")
+            return
+        }
+        keys.readError = nil
+        viewModel.loadModels()
+        await viewModel.pendingModelReload?.value
+        #expect(viewModel.apiKey == "stored")
+        #expect(viewModel.apiKeyProblem == nil)
+        #expect(viewModel.modelListState == .loaded)
+        #expect(store.settings.queueConfiguration(apiKeys: keys).llm?.apiKey == "stored")
+    }
+
+    @Test func changingProvidersCancelsThePreviousKeyDebounce() async throws {
+        let store = SettingsStore(userDefaults: defaults)
+        let keys = KeysInMemory()
+        let other = try #require(LLMProvider.openAI.baseURL)
+        try keys.save("second", for: other)
+        var fetched: [String] = []
+        let viewModel = settingsViewModel(store: store, keys: keys) { _, key in
+            fetched.append(key)
+            return []
+        }
+        viewModel.setAPIKey("first")
+        let pending = try #require(viewModel.pendingModelReload)
+        viewModel.setLLMProvider(.openAI)
+        await pending.value
+        await viewModel.pendingModelReload?.value
+        #expect(fetched == ["second"])
+        #expect(viewModel.apiKey == "second")
+        viewModel.setLLMProvider(.openRouter)
+        await viewModel.pendingModelReload?.value
+        #expect(fetched == ["second", "first"])
+        #expect(viewModel.apiKey == "first")
+    }
+
+    @Test func aLateRefreshCannotReplaceANewerResultForTheSameService() async throws {
+        let store = SettingsStore(userDefaults: defaults)
+        let started = AsyncStream<Void>.makeStream()
+        var firstRequest: CheckedContinuation<Void, Never>?
+        let viewModel = settingsViewModel(store: store, keys: KeysInMemory()) { _, _ in
+            if firstRequest == nil {
+                await withCheckedContinuation { continuation in
+                    firstRequest = continuation
+                    started.continuation.yield(())
+                }
+                throw URLError(.timedOut)
+            }
+            return []
+        }
+        viewModel.loadModels()
+        let first = try #require(viewModel.pendingModelReload)
+        var iterator = started.stream.makeAsyncIterator()
+        _ = await iterator.next()
+        viewModel.loadModels()
+        await viewModel.pendingModelReload?.value
+        firstRequest?.resume()
+        await first.value
+        #expect(viewModel.modelListState == .loaded)
+    }
+
+    private func settingsViewModel(
+        store: SettingsStore, keys: KeysInMemory,
+        fetchModels: @escaping SettingsViewModel.ModelLoader = { _, _ in [] }
+    ) -> SettingsViewModel {
+        store.update { $0.modelsDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString) }
+        return SettingsViewModel(store: store, apiKeyStore: keys, library: ModelLibrary(settingsStore: store), fetchModels: fetchModels)
+    }
+
     @Test func olderSettingsPreserveTheConfiguredModelAndItsLanguage() throws {
         defaults.set(Data(#"{"modelID":"custom"}"#.utf8), forKey: "AppSettings")
         let store = SettingsStore(userDefaults: defaults)
@@ -130,11 +330,18 @@ final class SettingsViewModelEngineTests {
 private final class KeysInMemory: APIKeyStoring {
     private var keys: [URL: String] = [:]
 
-    func read(for baseURL: URL) -> String {
-        keys[baseURL] ?? ""
+    var readError: APIKeyError?
+    var writeError: APIKeyError?
+    private(set) var readCount = 0
+
+    func read(for baseURL: URL) throws -> String {
+        readCount += 1
+        if let readError { throw readError }
+        return keys[baseURL] ?? ""
     }
 
-    func save(_ key: String, for baseURL: URL) {
+    func save(_ key: String, for baseURL: URL) throws {
+        if let writeError { throw writeError }
         keys[baseURL] = key.isEmpty ? nil : key
     }
 }

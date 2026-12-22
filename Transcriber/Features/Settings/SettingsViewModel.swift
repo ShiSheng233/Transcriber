@@ -18,21 +18,31 @@ final class SettingsViewModel {
     private let store: SettingsStore
     private let apiKeyStore: any APIKeyStoring
     private let library: ModelLibrary
-    /// Reloads the model list once the key stops changing.
-    @ObservationIgnored private var pendingModelReload: Task<Void, Never>?
+    typealias ModelLoader = @MainActor (URL, String) async throws -> [LLMModel]
+    private let fetchModels: ModelLoader
+    @ObservationIgnored private(set) var pendingModelReload: Task<Void, Never>?
+    @ObservationIgnored private var keyReadFailed = false
 
-    private(set) var apiKey: String
-    /// Why the last API key entered was not saved.
+    private(set) var apiKey = ""
     private(set) var apiKeyProblem: String?
     private(set) var availableModels: [LLMModel] = []
     private(set) var modelListState = ModelListState.notLoaded
 
-    init(store: SettingsStore, apiKeyStore: any APIKeyStoring, library: ModelLibrary) {
+    init(
+        store: SettingsStore, apiKeyStore: any APIKeyStoring, library: ModelLibrary,
+        fetchModels: @escaping ModelLoader = { url, key in
+            try await ChatCompletionsClient(baseURL: url, apiKey: key).models()
+        }
+    ) {
         self.store = store
         self.apiKeyStore = apiKeyStore
         self.library = library
-        self.apiKey = apiKeyStore.read(for: store.settings.llm.baseURL)
-        self.apiKeyProblem = Self.problem(withStoredKey: apiKey)
+        self.fetchModels = fetchModels
+        readAPIKey()
+    }
+
+    isolated deinit {
+        pendingModelReload?.cancel()
     }
 
     var settings: AppSettings {
@@ -49,24 +59,34 @@ final class SettingsViewModel {
     /// VAD models they use, then any model.json that could not be read.
     var modelStatuses: [ModelStatus] {
         let fileManager = FileManager.default
+        func isFile(_ url: URL) -> Bool {
+            var isDirectory: ObjCBool = false
+            return fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) && !isDirectory.boolValue
+        }
         let models = library.models
         var statuses = models.map { model in
-            func mlxAudioStatus(missingFile: URL?) -> ModelStatus {
+            func status(missingFile: URL?) -> ModelStatus {
                 let detail = missingFile.map { String(localized: "Missing model file: \($0.lastPathComponent)") } ?? model.summary
                 return ModelStatus(title: model.displayName, detail: detail, isReady: missingFile == nil)
             }
             switch model.decoding {
-            case .qwen3ASR(let decoding): return mlxAudioStatus(missingFile: decoding.firstMissingFile)
-            case .cohereTranscribe2(let decoding): return mlxAudioStatus(missingFile: decoding.firstMissingFile)
+            case .qwen3ASR(let decoding): return status(missingFile: decoding.firstMissingFile)
+            case .cohereTranscribe2(let decoding): return status(missingFile: decoding.firstMissingFile)
             case .whisper: break
             }
-            let weights = settings.backend.weights(of: model)
-            let isReady = weights.map { fileManager.fileExists(atPath: $0.path) } == true
-                && fileManager.fileExists(atPath: model.files.tokenizer.path)
-            let detail = isReady
-                ? model.summary
-                : String(localized: "No \(settings.backend.displayName) weights in \(model.directory.lastPathComponent)/")
-            return ModelStatus(title: model.displayName, detail: detail, isReady: isReady)
+            guard let weights = settings.backend.weights(of: model) else {
+                let detail = String(localized: "No \(settings.backend.displayName) weights in \(model.directory.lastPathComponent)/")
+                return ModelStatus(title: model.displayName, detail: detail, isReady: false)
+            }
+            if settings.backend == .mlx {
+                for name in ["config.json", "model.safetensors"] {
+                    let file = weights.appendingPathComponent(name)
+                    if !isFile(file) { return status(missingFile: file) }
+                }
+            } else if !isFile(weights) {
+                return status(missingFile: weights)
+            }
+            return status(missingFile: isFile(model.files.tokenizer) ? nil : model.files.tokenizer)
         }
         let vadModels = models.lazy.filter { $0.cohereTranscribe2?.usesVAD != false }.map(\.vadModelName)
         for vadModel in Set(vadModels).sorted() {
@@ -74,18 +94,21 @@ final class SettingsViewModel {
             statuses.append(ModelStatus(
                 title: String(localized: "Voice activity detection"),
                 detail: path,
-                isReady: fileManager.fileExists(atPath: settings.modelsDirectory.appendingPathComponent(path).path)
+                isReady: isFile(settings.modelsDirectory.appendingPathComponent(path))
             ))
         }
         for problem in library.catalog.problems {
-            let folder = problem.configurationURL.deletingLastPathComponent().lastPathComponent
-            statuses.append(ModelStatus(title: folder, detail: String(localized: "model.json could not be read"), isReady: false))
+            let isRoot = problem.configurationURL == settings.modelsDirectory
+            let folder = isRoot ? settings.modelsDirectory : problem.configurationURL.deletingLastPathComponent()
+            statuses.append(ModelStatus(title: folder.lastPathComponent, detail: problem.message, isReady: false))
         }
         return statuses
     }
 
     var hasNoModels: Bool {
-        library.models.isEmpty
+        // The empty-folder hint is misleading when a manifest or the folder
+        // itself failed to load. Those have their own error rows.
+        library.models.isEmpty && library.catalog.problems.isEmpty
     }
 
     // MARK: Intents
@@ -122,7 +145,8 @@ final class SettingsViewModel {
     }
 
     func setConcurrentChunkCount(_ count: Int) {
-        store.update { $0.concurrentChunkCount = count }
+        let range = AppSettings.concurrentChunkRange
+        store.update { $0.concurrentChunkCount = min(max(count, range.lowerBound), range.upperBound) }
     }
 
     func setFilter(_ option: WritableKeyPath<SubtitleFilterSettings, Bool>, isEnabled: Bool) {
@@ -134,7 +158,7 @@ final class SettingsViewModel {
             var enabled = Set(settings.formats)
             if isEnabled {
                 enabled.insert(format)
-            } else {
+            } else if enabled.count > 1 {
                 enabled.remove(format)
             }
             settings.formats = SubtitleFormat.allCases.filter(enabled.contains)  // keep a stable order
@@ -153,37 +177,38 @@ final class SettingsViewModel {
 
     func setAPIKey(_ key: String) {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        // An address in the key field (pasted, or AutoFilled from the Base
-        // URL) is sent as "Bearer https://…" and rejected by every server.
-        if Self.looksLikeURL(trimmed) {
-            apiKeyProblem = String(localized: "That is a URL, not an API key")
-            return
-        }
-        apiKeyProblem = nil
-        guard trimmed != apiKey else {
-            return
-        }
-        apiKeyStore.save(trimmed, for: settings.llm.baseURL)
-        apiKey = trimmed
-        // Saved on every keystroke; ask the server only once typing pauses.
-        pendingModelReload?.cancel()
-        pendingModelReload = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(800))
-            if !Task.isCancelled {
-                self?.reloadLLMModels()
+        do {
+            try APIKeyError.validate(trimmed)
+            if trimmed == apiKey {
+                // A failed read leaves the field blank. Ending editing must
+                // neither delete the unknown key nor hide the failure.
+                if !keyReadFailed { apiKeyProblem = nil }
+                return
             }
+            try apiKeyStore.save(trimmed, for: settings.llm.baseURL)
+        } catch {
+            apiKeyProblem = error.localizedDescription
+            return
         }
+        apiKey = trimmed
+        apiKeyProblem = nil
+        keyReadFailed = false
+        // Save on each keystroke, but wait for typing to stop before fetching.
+        reloadLLMModels(afterTyping: true)
     }
 
-    private static func looksLikeURL(_ text: String) -> Bool {
-        let lowercased = text.lowercased()
-        return lowercased.hasPrefix("http://") || lowercased.hasPrefix("https://")
-    }
-
-    /// A key saved before URLs were refused is still flagged: the field shows
-    /// only dots, so it would otherwise look fine.
-    private static func problem(withStoredKey key: String) -> String? {
-        looksLikeURL(key) ? String(localized: "The saved key is a URL; paste your API key") : nil
+    private func readAPIKey() {
+        apiKey = ""
+        do {
+            apiKey = try apiKeyStore.read(for: settings.llm.baseURL)
+            try APIKeyError.validate(apiKey)
+            keyReadFailed = false
+            apiKeyProblem = nil
+        } catch {
+            keyReadFailed = true
+            apiKeyProblem = error.localizedDescription
+            modelListState = .failed(message: error.localizedDescription)
+        }
     }
 
     func setModel(_ modelID: String) {
@@ -205,8 +230,8 @@ final class SettingsViewModel {
     @discardableResult
     func setLLMBaseURL(text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed),
-              ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host() != nil else {
+        let address = trimmed.hasSuffix("/") && !trimmed.contains("?") ? String(trimmed.dropLast()) : trimmed
+        guard let url = URL(string: address), LLMProvider.isValidBaseURL(url) else {
             return false
         }
         setLLMBaseURL(url)
@@ -218,16 +243,8 @@ final class SettingsViewModel {
             return
         }
         store.update { $0.llm.baseURL = url }
-        apiKey = apiKeyStore.read(for: url)
-        apiKeyProblem = Self.problem(withStoredKey: apiKey)
-        reloadLLMModels()
-    }
-
-    /// The model list belongs to the service and key it was loaded with.
-    private func reloadLLMModels() {
-        availableModels = []
-        modelListState = .notLoaded
-        loadModels()
+        readAPIKey()
+        reloadLLMModels(afterTyping: false)
     }
 
     func setTargetLanguage(_ language: String) {
@@ -251,29 +268,34 @@ final class SettingsViewModel {
         store.update { $0.llm.glossary = glossary }
     }
 
-    /// Fetches the models the service offers. A result that arrives after
-    /// the service or key changed is dropped.
     func loadModels() {
+        if keyReadFailed { readAPIKey() }
+        reloadLLMModels(afterTyping: false)
+    }
+
+    private func reloadLLMModels(afterTyping: Bool) {
+        // Refresh can overlap another request with identical credentials, or
+        // the user may switch A → B → A. Only the newest request may publish.
+        pendingModelReload?.cancel()
+        availableModels = []
+        if keyReadFailed, let apiKeyProblem {
+            modelListState = .failed(message: apiKeyProblem)
+            return
+        }
         let baseURL = settings.llm.baseURL
         let key = apiKey
         modelListState = .loading
-        Task {
-            let result: Result<[LLMModel], any Error>
+        pendingModelReload = Task { [weak self, fetchModels] in
             do {
-                result = .success(try await ChatCompletionsClient(baseURL: baseURL, apiKey: key).models())
+                if afterTyping { try await Task.sleep(for: .milliseconds(800)) }
+                guard !Task.isCancelled, self != nil else { return }
+                let models = try await fetchModels(baseURL, key)
+                guard !Task.isCancelled, let self else { return }
+                self.availableModels = models
+                self.modelListState = .loaded
             } catch {
-                result = .failure(error)
-            }
-            guard baseURL == settings.llm.baseURL, key == apiKey else {
-                return
-            }
-            switch result {
-            case .success(let models):
-                availableModels = models
-                modelListState = .loaded
-            case .failure(let error):
-                availableModels = []
-                modelListState = .failed(message: error.localizedDescription)
+                guard !Task.isCancelled else { return }
+                self?.modelListState = .failed(message: error.localizedDescription)
             }
         }
     }

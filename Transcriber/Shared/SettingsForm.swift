@@ -150,7 +150,12 @@ private final class GroupBox: NSView {
     init(rows: [NSView]) {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 8
+        // As rounded as System Settings' groups on each system.
+        if #available(macOS 26.0, *) {
+            layer?.cornerRadius = 12
+        } else {
+            layer?.cornerRadius = 8
+        }
         layer?.cornerCurve = .continuous
         translatesAutoresizingMaskIntoConstraints = false
 

@@ -6,14 +6,15 @@ final class ModelsSettingsViewController: SettingsPaneViewController {
     private lazy var cohereLanguage = SettingsForm.popUp(
         SettingsViewModel.cohereLanguages.map(\.title), target: self, action: #selector(cohereLanguageChanged(_:))
     )
-    private lazy var cohereVAD = NSButton(
-        checkboxWithTitle: String(localized: "Use ASMR VAD"), target: self, action: #selector(cohereVADChanged(_:))
-    )
+    private let cohereVAD = NSSwitch()
 
     override func makeForm() -> NSView {
         let chooseButton = NSButton(title: String(localized: "Change…"), target: self, action: #selector(chooseFolder(_:)))
         let revealButton = NSButton(title: String(localized: "Show in Finder"), target: self, action: #selector(revealFolder(_:)))
         let folderControls = NSStackView(views: [folderPath, revealButton, chooseButton])
+
+        cohereVAD.target = self
+        cohereVAD.action = #selector(cohereVADChanged(_:))
 
         statusStack.orientation = .vertical
         statusStack.alignment = .leading
@@ -25,8 +26,8 @@ final class ModelsSettingsViewController: SettingsPaneViewController {
             ], footer: String(localized: "One folder per model, each with a model.json. Models that use speech detection also need vad/.")),
             SettingsForm.section(String(localized: "Cohere Transcribe 2"), rows: [
                 SettingsForm.row(String(localized: "Spoken language"), control: cohereLanguage),
-                SettingsForm.row(control: cohereVAD),
-            ], footer: String(localized: "Model Default uses the language in model.json. Cohere processes all audio by default. Turn on ASMR VAD to detect speech first. Word alignment stays on either way. Changes apply when you add files or switch a job to Cohere.")),
+                SettingsForm.row(String(localized: "Detect speech first"), description: String(localized: "With the ASMR voice activity model"), control: cohereVAD),
+            ], footer: String(localized: "Model Default uses the language in model.json. Without speech detection all audio is processed; words are aligned either way. Changes apply when you add files or switch a job to Cohere.")),
             SettingsForm.section(String(localized: "Installed Models"), rows: [statusStack]),
         ])
     }
@@ -67,7 +68,7 @@ final class ModelsSettingsViewController: SettingsPaneViewController {
         viewModel.setCohereLanguage(languages[sender.indexOfSelectedItem].choice)
     }
 
-    @objc private func cohereVADChanged(_ sender: NSButton) {
+    @objc private func cohereVADChanged(_ sender: NSSwitch) {
         viewModel.setCohereVADEnabled(sender.state == .on)
     }
 
@@ -89,6 +90,14 @@ final class ModelsSettingsViewController: SettingsPaneViewController {
     }
 
     @objc private func revealFolder(_ sender: Any?) {
-        NSWorkspace.shared.activateFileViewerSelecting([viewModel.settings.modelsDirectory])
+        let folder = viewModel.settings.modelsDirectory
+        // The default folder does not exist until someone needs it: this is
+        // where the user goes to put the first model in.
+        if folder == AppSettings.defaults.modelsDirectory {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        if !NSWorkspace.shared.open(folder) {
+            NSSound.beep()
+        }
     }
 }

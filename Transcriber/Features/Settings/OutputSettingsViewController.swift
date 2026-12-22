@@ -47,7 +47,7 @@ final class OutputSettingsViewController: SettingsPaneViewController {
             SettingsForm.section(String(localized: "Location"), rows: [
                 SettingsForm.row(String(localized: "Save subtitles"), control: locationPopUp),
                 folderRow,
-            ], footer: String(localized: "Files with the same name are replaced.")),
+            ], footer: String(localized: "Files with the same name are replaced, except those of other files in the list.")),
             SettingsForm.section(String(localized: "Cleanup"), rows: [
                 filterRow(String(localized: "Drop repetition loops"),
                           description: String(localized: "Text that repeats itself after every retry"),
@@ -89,6 +89,10 @@ final class OutputSettingsViewController: SettingsPaneViewController {
         let settings = viewModel.settings
         for (format, checkbox) in formatCheckboxes {
             checkbox.state = settings.formats.contains(format) ? .on : .off
+            // With no format at all a finished file would leave nothing behind.
+            let isOnlyFormat = settings.formats == [format]
+            checkbox.isEnabled = !isOnlyFormat
+            checkbox.toolTip = isOnlyFormat ? String(localized: "At least one format is needed.") : nil
         }
         locationPopUp.selectItem(at: settings.outputDirectory == nil ? 0 : 1)
         folderPath.url = settings.outputDirectory

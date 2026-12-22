@@ -10,12 +10,10 @@ final class ModelLibrary {
     private(set) var catalog: ModelCatalog
     /// New files and explicit model changes use these settings. Jobs keep their own copy.
     private(set) var models: [RecognitionModel] = []
-    private var scannedDirectory: URL
 
     init(settingsStore: SettingsStore) {
         self.settingsStore = settingsStore
         let directory = settingsStore.settings.modelsDirectory
-        scannedDirectory = directory
         catalog = ModelCatalog.scan(directory)
         applyCohereSettings()
     }
@@ -52,14 +50,13 @@ final class ModelLibrary {
     }
 
     func reload() {
-        scannedDirectory = settingsStore.settings.modelsDirectory
-        catalog = ModelCatalog.scan(scannedDirectory)
+        catalog = ModelCatalog.scan(settingsStore.settings.modelsDirectory)
         applyCohereSettings()
     }
 
     func reloadIfFolderChanged() {
-        if settingsStore.settings.modelsDirectory != scannedDirectory {
-            reload()
-        }
+        // A mounted folder can disappear, or models can be installed or
+        // removed in place. Recheck the small manifests once per media intake.
+        reload()
     }
 }

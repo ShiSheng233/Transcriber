@@ -19,21 +19,29 @@ class SettingsPaneViewController: NSViewController {
 
     private var form: NSView?
 
-    /// The form uses Auto Layout inside; it hangs from the top of a plain
-    /// container, so it never stretches while the window changes height.
+    /// Room left on the screen for the title bar, toolbar and Dock.
+    private static let screenMargin: CGFloat = 160
+
+    /// The form uses Auto Layout inside; it hangs from the top of its scroll
+    /// view, so it never stretches while the window changes height, and a
+    /// pane taller than the screen scrolls.
     override func loadView() {
         let form = makeForm()
         form.translatesAutoresizingMaskIntoConstraints = false
-        let container = NSView()
-        container.addSubview(form)
+        let scrollView = NSScrollView()
+        scrollView.contentView = FlippedClipView()
+        scrollView.documentView = form
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.verticalScrollElasticity = .none
+        let clipView = scrollView.contentView
         NSLayoutConstraint.activate([
-            form.topAnchor.constraint(equalTo: container.topAnchor),
-            form.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor),
-            form.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            form.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            form.topAnchor.constraint(equalTo: clipView.topAnchor),
+            form.leadingAnchor.constraint(equalTo: clipView.leadingAnchor),
         ])
         self.form = form
-        view = container
+        view = scrollView
     }
 
     /// Finish an edit in progress (Base URL, model, language…) before the
@@ -65,9 +73,27 @@ class SettingsPaneViewController: NSViewController {
             return
         }
         form.layoutSubtreeIfNeeded()
-        let size = form.fittingSize
+        var size = form.fittingSize
+        if let screen = view.window?.screen ?? NSScreen.main {
+            size.height = min(size.height, screen.visibleFrame.height - Self.screenMargin)
+        }
         if abs(size.height - preferredContentSize.height) > 0.5 || abs(size.width - preferredContentSize.width) > 0.5 {
             preferredContentSize = size
         }
+    }
+}
+
+/// Keeps a form that is shorter than the window at its top.
+private final class FlippedClipView: NSClipView {
+    override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        drawsBackground = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("FlippedClipView is created in code")
     }
 }

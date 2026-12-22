@@ -148,6 +148,13 @@ final class LLMSettingsViewController: SettingsPaneViewController {
             modelBox.stringValue = selectedID
         }
 
+        if viewModel.settings.llm.isEnabled, selectedID.isEmpty, viewModel.modelListState == .loaded {
+            // On, but nothing to send lines to: every translation would fail.
+            modelStatusLabel.stringValue = String(localized: "Choose a model")
+            modelStatusLabel.textColor = .systemRed
+            modelStatusLabel.toolTip = nil
+            return
+        }
         modelStatusLabel.stringValue = switch viewModel.modelListState {
         case .notLoaded, .loading: String(localized: "Loading…")
         case .loaded: String(localized: "\(viewModel.availableModels.count) models")

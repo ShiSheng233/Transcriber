@@ -32,6 +32,8 @@ struct AppSettings: Codable, Equatable {
     var cohereVADEnabled: Bool
     var backend: EngineSettings.Backend
     var concurrentChunkCount: Int
+    /// Bounds of the Chunks at once slider. Preserve intermediate legacy values.
+    static let concurrentChunkRange = 1...32
     /// Optional removal of likely-wrong subtitles; all off by default.
     var filter: SubtitleFilterSettings
     var formats: [SubtitleFormat]
@@ -54,7 +56,16 @@ struct AppSettings: Codable, Equatable {
 
     /// Uses the key stored for the chosen LLM service.
     func queueConfiguration(apiKeys: any APIKeyStoring) -> JobQueue.Configuration {
-        let apiKey = apiKeys.read(for: llm.baseURL)
+        var languageModel = JobQueue.LLMConfiguration(settings: llm, apiKey: "")
+        if llm.isEnabled && !llm.model.isEmpty {
+            do {
+                let key = try apiKeys.read(for: llm.baseURL)
+                try APIKeyError.validate(key)
+                languageModel.apiKey = key
+            } catch {
+                languageModel = JobQueue.LLMConfiguration(settings: llm, apiKey: "", keyReadError: error.localizedDescription)
+            }
+        }
         return JobQueue.Configuration(
             engine: EngineSettings(
                 modelsDirectory: modelsDirectory,
@@ -63,25 +74,44 @@ struct AppSettings: Codable, Equatable {
             ),
             filter: filter,
             output: OutputSettings(formats: formats, directory: outputDirectory),
-            llm: JobQueue.LLMConfiguration(settings: llm, apiKey: apiKey)
+            llm: languageModel
         )
     }
 }
 
 extension AppSettings {
-    /// Settings saved before a field existed decode with that field's default.
+    /// Recover fields independently so one obsolete value cannot reset the
+    /// models folder, output location or language model credentials.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = AppSettings.defaults
-        modelsDirectory = try container.decodeIfPresent(URL.self, forKey: .modelsDirectory) ?? defaults.modelsDirectory
-        modelID = try container.decodeIfPresent(String.self, forKey: .modelID) ?? defaults.modelID
-        cohereLanguage = try container.decodeIfPresent(CohereLanguage.self, forKey: .cohereLanguage) ?? defaults.cohereLanguage
-        cohereVADEnabled = try container.decodeIfPresent(Bool.self, forKey: .cohereVADEnabled) ?? defaults.cohereVADEnabled
-        backend = try container.decodeIfPresent(EngineSettings.Backend.self, forKey: .backend) ?? defaults.backend
-        concurrentChunkCount = try container.decodeIfPresent(Int.self, forKey: .concurrentChunkCount) ?? defaults.concurrentChunkCount
-        filter = try container.decodeIfPresent(SubtitleFilterSettings.self, forKey: .filter) ?? defaults.filter
-        formats = try container.decodeIfPresent([SubtitleFormat].self, forKey: .formats) ?? defaults.formats
-        outputDirectory = try container.decodeIfPresent(URL.self, forKey: .outputDirectory)
-        llm = try container.decodeIfPresent(LLMSettings.self, forKey: .llm) ?? defaults.llm
+        func directory(_ key: CodingKeys) -> URL? {
+            guard let url = try? container.decode(URL.self, forKey: key), url.isFileURL else { return nil }
+            return url
+        }
+        modelsDirectory = directory(.modelsDirectory) ?? defaults.modelsDirectory
+        modelID = (try? container.decode(String.self, forKey: .modelID)) ?? defaults.modelID
+        cohereLanguage = (try? container.decode(CohereLanguage.self, forKey: .cohereLanguage)) ?? defaults.cohereLanguage
+        cohereVADEnabled = (try? container.decode(Bool.self, forKey: .cohereVADEnabled)) ?? defaults.cohereVADEnabled
+        backend = (try? container.decode(EngineSettings.Backend.self, forKey: .backend)) ?? defaults.backend
+        let count = (try? container.decode(Int.self, forKey: .concurrentChunkCount)) ?? defaults.concurrentChunkCount
+        concurrentChunkCount = min(max(count, Self.concurrentChunkRange.lowerBound), Self.concurrentChunkRange.upperBound)
+        filter = (try? container.decode(SubtitleFilterSettings.self, forKey: .filter)) ?? defaults.filter
+        if let saved = try? container.decode([String].self, forKey: .formats) {
+            formats = SubtitleFormat.allCases.filter { saved.contains($0.rawValue) }
+            if formats.isEmpty { formats = [.srt] }
+        } else {
+            formats = defaults.formats
+        }
+        outputDirectory = directory(.outputDirectory)
+        llm = (try? container.decode(LLMSettings.self, forKey: .llm)) ?? defaults.llm
+        if !LLMProvider.isValidBaseURL(llm.baseURL) {
+            // Never send a restored job to a different service automatically.
+            llm.isEnabled = false
+            llm.baseURL = defaults.llm.baseURL
+        }
+        llm.model = llm.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        llm.targetLanguage = llm.targetLanguage.trimmingCharacters(in: .whitespacesAndNewlines)
+        if llm.targetLanguage.isEmpty { llm.targetLanguage = defaults.llm.targetLanguage }
     }
 }
