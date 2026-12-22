@@ -7,10 +7,52 @@ import TranscriberCore
 @Observable
 final class ActivityViewModel {
     private static let capacity = 5_000
+    /// Dropped together once the log is full, so the window rebuilds its rows
+    /// now and then rather than for every new entry.
+    private static let trimmedCount = 500
+
+    /// Which entries the log shows.
+    enum Scope: CaseIterable {
+        /// Also timings, counts and file paths.
+        case everything
+        /// The main steps and problems.
+        case steps
+        /// Warnings and errors only.
+        case issues
+
+        var title: String {
+            switch self {
+            case .everything: String(localized: "All")
+            case .steps: String(localized: "Steps")
+            case .issues: String(localized: "Issues")
+            }
+        }
+
+        func includes(_ level: LogEntry.Level) -> Bool {
+            switch self {
+            case .everything: true
+            case .steps: level != .detail
+            case .issues: level == .warning || level == .error
+            }
+        }
+    }
+
+    /// A row of the log: entries under the name of the file they belong to.
+    enum LogItem: Equatable {
+        /// Starts a file's entries; the id is the first one's.
+        case file(id: UUID, name: String)
+        case entry(LogEntry)
+
+        var entry: LogEntry? {
+            if case .entry(let entry) = self { entry } else { nil }
+        }
+    }
 
     private(set) var entries: [LogEntry] = []
-    /// Show timings, counts and file paths, not only the main steps.
-    private(set) var showsDetails = true
+    private(set) var scope = Scope.everything
+    private(set) var searchText = ""
+    /// Each job's file name, kept after the job leaves the list: the log stays.
+    private var fileNames: [UUID: String] = [:]
     private(set) var isBusy = false
     /// "2 of 5" while several files are queued.
     private(set) var queuePositionText: String?
@@ -27,16 +69,10 @@ final class ActivityViewModel {
     /// Files not finished yet, for the Dock badge.
     private(set) var remainingFileCount = 0
 
-    struct RunSummary: Equatable {
-        let completed: Int
-        let failed: Int
-    }
+    typealias RunSummary = JobQueue.RunSummary
 
     /// Set when the queue goes idle after working, for a notification.
     private(set) var finishedRun: RunSummary?
-
-    /// Jobs already finished when the queue started, left out of the summary.
-    @ObservationIgnored private var finishedBeforeRun: Set<UUID> = []
 
     /// When the running job's current counted step began, for the estimate.
     @ObservationIgnored private var stepStart: (jobID: UUID, step: String, date: Date)?
@@ -55,8 +91,8 @@ final class ActivityViewModel {
             }
         })
         tasks.append(Task { [weak self] in
-            for await jobs in await queue.snapshots() {
-                self?.apply(jobs)
+            for await state in await queue.states() {
+                self?.apply(state)
             }
         })
     }
@@ -75,7 +111,47 @@ final class ActivityViewModel {
     }
 
     var visibleEntries: [LogEntry] {
-        showsDetails ? entries : entries.filter { $0.level != .detail }
+        entries.filter { entry in
+            scope.includes(entry.level) && (searchText.isEmpty || entry.message.localizedStandardContains(searchText)
+                || (entry.jobID.flatMap { fileNames[$0] }?.localizedStandardContains(searchText) ?? false))
+        }
+    }
+
+    /// The visible entries in order, with a file heading wherever the file
+    /// changes. Two files' steps can alternate: one is translated while the
+    /// next is recognized.
+    var logItems: [LogItem] {
+        var items: [LogItem] = []
+        var currentJobID: UUID?
+        for entry in visibleEntries {
+            if let jobID = entry.jobID, jobID != currentJobID {
+                currentJobID = jobID
+                items.append(.file(id: entry.id, name: fileNames[jobID] ?? String(localized: "File")))
+            }
+            items.append(.entry(entry))
+        }
+        return items
+    }
+
+    /// "128 entries, 2 issues".
+    var logSummary: String {
+        guard !entries.isEmpty else { return "" }
+        let count = entries.count == 1 ? String(localized: "1 entry") : String(localized: "\(entries.count) entries")
+        let issues = entries.count { Scope.issues.includes($0.level) }
+        guard issues > 0 else { return count }
+        return count + ", " + (issues == 1 ? String(localized: "1 issue") : String(localized: "\(issues) issues"))
+    }
+
+    /// The message under its file's heading: without the file name the queue
+    /// starts many messages with.
+    func message(of entry: LogEntry) -> String {
+        guard let name = entry.jobID.flatMap({ fileNames[$0] }), entry.message.hasPrefix(name + ": ") else { return entry.message }
+        let message = entry.message.dropFirst(name.count + 2)
+        return message.prefix(1).uppercased() + message.dropFirst()
+    }
+
+    func time(of entry: LogEntry) -> String {
+        dateFormatter.string(from: entry.date)
     }
 
     func line(for entry: LogEntry) -> String {
@@ -88,8 +164,12 @@ final class ActivityViewModel {
         return "\(dateFormatter.string(from: entry.date)) \(marker) \(indent)\(entry.message)"
     }
 
-    func setShowsDetails(_ showsDetails: Bool) {
-        self.showsDetails = showsDetails
+    func setScope(_ scope: Scope) {
+        self.scope = scope
+    }
+
+    func search(_ text: String) {
+        searchText = text.trimmingCharacters(in: .whitespaces)
     }
 
     func clear() {
@@ -99,14 +179,19 @@ final class ActivityViewModel {
     private func append(_ entry: LogEntry) {
         entries.append(entry)
         if entries.count > Self.capacity {
-            entries.removeFirst(entries.count - Self.capacity)
+            entries.removeFirst(entries.count - Self.capacity + Self.trimmedCount)
         }
     }
 
-    private func apply(_ jobs: [Job]) {
+    private func apply(_ state: JobQueue.State) {
+        let newNames = state.jobs.filter { fileNames[$0.id] == nil }
+        if !newNames.isEmpty {
+            for job in newNames { fileNames[job.id] = job.sourceURL.lastPathComponent }
+        }
+        let jobs = state.jobs.filter { $0.kind != .subtitleEditing }
         let running = jobs.first { !$0.status.isFinished && $0.status != .queued }
-        let wasBusy = isBusy
-        isBusy = running != nil
+        isBusy = state.isRunning
+        if finishedRun != state.finishedRun { finishedRun = state.finishedRun }
         remainingFileCount = jobs.filter { !$0.status.isFinished }.count
         if isBusy {
             let total = jobs.reduce(0.0) { sum, job in
@@ -116,19 +201,9 @@ final class ActivityViewModel {
         } else {
             queueFraction = nil
         }
-        if !wasBusy, isBusy {
-            finishedBeforeRun = Set(jobs.filter(\.status.isFinished).map(\.id))
-        }
-        if wasBusy, !isBusy {
-            let run = jobs.filter { !finishedBeforeRun.contains($0.id) }
-            finishedRun = RunSummary(
-                completed: run.filter { $0.status == .completed }.count,
-                failed: run.filter { if case .failed = $0.status { true } else { false } }.count
-            )
-        }
         if isBusy, jobs.count > 1 {
             let finished = jobs.filter(\.status.isFinished).count
-            queuePositionText = String(localized: "\(finished + 1) of \(jobs.count)")
+            queuePositionText = String(localized: "\(min(finished + 1, jobs.count)) of \(jobs.count)")
         } else {
             queuePositionText = nil
         }

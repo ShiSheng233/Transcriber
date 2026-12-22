@@ -126,7 +126,7 @@ final class ActivityStatusBar: NSView {
             default: nil
             }
             statusIcon.isHidden = symbol == nil
-            statusIcon.image = symbol.flatMap { NSImage(systemSymbolName: $0.name, accessibilityDescription: nil) }
+            statusIcon.image = symbol.flatMap { NSImage(systemSymbolName: $0.name, accessibilityDescription: viewModel.latestLevel == .error ? String(localized: "Error") : String(localized: "Warning")) }
             statusIcon.contentTintColor = symbol?.color
         }
     }

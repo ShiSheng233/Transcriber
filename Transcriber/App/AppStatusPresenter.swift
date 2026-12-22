@@ -1,4 +1,5 @@
 import AppKit
+import JobQueue
 import UserNotifications
 
 /// Shows the queue outside the window: a progress bar and a count of
@@ -9,7 +10,9 @@ final class AppStatusPresenter {
     private let progressBar = NSProgressIndicator()
     private let dockView: NSView
     private var binder: ObservationBinder?
-    private var notifiedRun: ActivityViewModel.RunSummary?
+    /// A run is going whose end has not been announced. Two runs in a row can
+    /// have equal summaries, so the summary itself cannot tell them apart.
+    private var awaitsRunEnd = false
 
     init(viewModel: ActivityViewModel) {
         self.viewModel = viewModel
@@ -50,9 +53,12 @@ final class AppStatusPresenter {
         }
         dockTile.display()
 
-        if let run = viewModel.finishedRun, run != notifiedRun {
-            notifiedRun = run
-            notify(run)
+        let finishedRun = viewModel.finishedRun
+        if viewModel.isBusy {
+            awaitsRunEnd = true
+        } else if awaitsRunEnd, let finishedRun {
+            awaitsRunEnd = false
+            notify(finishedRun)
         }
     }
 
@@ -62,7 +68,7 @@ final class AppStatusPresenter {
         }
         let title = run.failed == 0 ? String(localized: "Subtitles Ready") : String(localized: "Transcription Finished")
         let body = run.failed == 0
-            ? String(localized: "\(run.completed) files done.")
+            ? (run.completed == 1 ? String(localized: "1 file done.") : String(localized: "\(run.completed) files done."))
             : String(localized: "\(run.completed) done, \(run.failed) failed.")
         Task {
             let center = UNUserNotificationCenter.current()
