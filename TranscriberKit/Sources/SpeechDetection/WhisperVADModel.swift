@@ -2,8 +2,14 @@ import AudioFeatures
 import Foundation
 import OnnxRuntimeBindings
 
-public enum WhisperVADModelError: Error, Equatable {
+public enum WhisperVADModelError: LocalizedError, Equatable {
     case invalidSignature
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidSignature: "The voice activity model is not the expected one; download it again."
+        }
+    }
 }
 
 /// TransWithAI's Whisper-VAD-EncDec-ASMR model running on ONNX Runtime's CPU provider.

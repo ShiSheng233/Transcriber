@@ -4,8 +4,14 @@ import MLX
 import MLXNN
 import WhisperDecoding
 
-public enum WhisperMLXError: Error, Equatable {
+public enum WhisperMLXError: LocalizedError, Equatable {
     case missingWeights(URL)
+
+    public var errorDescription: String? {
+        switch self {
+        case .missingWeights(let url): "The model has no MLX weights in \(url.path)."
+        }
+    }
 }
 
 /// Whisper on MLX as a `WhisperBackend`. Loads models converted with

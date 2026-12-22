@@ -4,11 +4,18 @@ import Synchronization
 import WhisperDecoding
 import whisper
 
-public enum WhisperCppError: Error, Equatable {
+public enum WhisperCppError: LocalizedError, Equatable {
     case stateAllocationFailed
     case melRejected(Int32)
     case encodingFailed(Int32)
     case decodingFailed(Int32)
+
+    public var errorDescription: String? {
+        switch self {
+        case .stateAllocationFailed: "There is not enough memory for the speech model; lower Chunks at once in Settings › General."
+        case .melRejected(let code), .encodingFailed(let code), .decodingFailed(let code): "The speech model stopped with an error (whisper.cpp \(code))."
+        }
+    }
 }
 
 /// whisper.cpp as a `WhisperBackend`, through its low-level API only

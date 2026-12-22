@@ -115,6 +115,12 @@ public struct WindowDecoder: Sendable {
     }
 }
 
-public enum WindowDecoderError: Error, Equatable {
+public enum WindowDecoderError: LocalizedError, Equatable {
     case unknownLanguage(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .unknownLanguage(let code): "The model does not know the language “\(code)” set in its model.json."
+        }
+    }
 }
