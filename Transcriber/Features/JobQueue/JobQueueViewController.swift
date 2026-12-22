@@ -4,14 +4,17 @@ import AppKit
 final class JobQueueViewController: NSViewController {
     private let viewModel: JobQueueViewModel
     private let statusBar: ActivityStatusBar
-    private let tableView = NSTableView()
+    private let tableView = JobListTableView()
     private let emptyState = EmptyStateView(
         symbolName: "waveform.badge.plus",
         title: String(localized: "No Files"),
-        message: String(localized: "Drop audio or video files to transcribe, or SRT/VTT subtitles to translate. Folders work too.")
+        message: ""  // the pane beside it says what to add
     )
     private var binder: ObservationBinder?
     private var displayedRows: [JobQueueViewModel.Row] = []
+    private var displayedAnnotations: [UUID: JobCellView.Annotation] = [:]
+    /// The selection is being set from the view model, not by the user.
+    private var isApplyingSelection = false
     /// "Recognition Model" or "Transcribe Again With", filled when the menu opens.
     private let modelMenuItem = NSMenuItem(title: String(localized: "Recognition Model"), action: nil, keyEquivalent: "")
 
@@ -35,6 +38,11 @@ final class JobQueueViewController: NSViewController {
         tableView.dataSource = self
         tableView.delegate = self
         tableView.menu = makeContextMenu()
+        tableView.setAccessibilityLabel(String(localized: "Files"))
+        tableView.onDelete = { [weak self] in
+            guard let self, displayedRows.indices.contains(tableView.selectedRow) else { return }
+            remove(displayedRows[tableView.selectedRow])
+        }
 
         let scrollView = NSScrollView()
         scrollView.documentView = tableView
@@ -78,20 +86,78 @@ final class JobQueueViewController: NSViewController {
         let rows = viewModel.rows
         let selectedID = viewModel.selectedJobID
         emptyState.isHidden = !rows.isEmpty
-        guard rows != displayedRows else {
-            return
-        }
+        let annotations = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, annotation(for: $0.id)) })
+        let isUnchanged = rows == displayedRows && annotations == displayedAnnotations
         let sameJobs = rows.map(\.id) == displayedRows.map(\.id)
         displayedRows = rows
+        displayedAnnotations = annotations
+        // The view model's selection wins: it also changes on its own, when a
+        // file is opened or removed, or its other mode is shown.
+        isApplyingSelection = true
+        defer {
+            let selection = IndexSet(rows.indices.filter { rows[$0].id == selectedID })
+            if tableView.selectedRowIndexes != selection {
+                tableView.selectRowIndexes(selection, byExtendingSelection: false)
+                if let index = selection.first {
+                    tableView.scrollRowToVisible(index)
+                }
+            }
+            isApplyingSelection = false
+        }
+        if isUnchanged {
+            return
+        }
         if sameJobs {
             // Only statuses changed: refresh cells in place to keep selection and scrolling.
             for (index, row) in rows.enumerated() {
-                (tableView.view(atColumn: 0, row: index, makeIfNecessary: false) as? JobCellView)?.configure(with: row)
+                (tableView.view(atColumn: 0, row: index, makeIfNecessary: false) as? JobCellView)?.configure(with: row, annotation: annotations[row.id] ?? .init())
             }
         } else {
             tableView.reloadData()
-            if let selectedID, let index = rows.firstIndex(where: { $0.id == selectedID }) {
-                tableView.selectRowIndexes([index], byExtendingSelection: false)
+        }
+    }
+
+    private func annotation(for jobID: UUID) -> JobCellView.Annotation {
+        let activity: String? = if viewModel.retranscribingJobIDs.contains(jobID) {
+            String(localized: "Transcribing lines again…")
+        } else if viewModel.retranslatingJobIDs.contains(jobID) {
+            String(localized: "Asking the language model…")
+        } else {
+            nil
+        }
+        return JobCellView.Annotation(isEdited: viewModel.unsavedJobIDs.contains(jobID), activity: activity)
+    }
+
+    /// Asks first when edits would be lost; anything else can be added again.
+    private func remove(_ row: JobQueueViewModel.Row) {
+        guard viewModel.unsavedJobIDs.contains(row.id), let window = view.window else {
+            viewModel.remove(jobID: row.id)
+            return
+        }
+        guard window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = String(localized: "Save the changes to “\(row.fileName)” before removing it?")
+        alert.informativeText = String(localized: "Your edits are lost if you don't save them.")
+        alert.addButton(withTitle: String(localized: "Save"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
+        alert.addButton(withTitle: String(localized: "Don't Save")).hasDestructiveAction = true
+        alert.beginSheetModal(for: window) { [weak self, viewModel] response in
+            switch response {
+            case .alertFirstButtonReturn:
+                Task {
+                    do {
+                        try await viewModel.saveSubtitles(of: row.id)
+                        viewModel.remove(jobID: row.id)
+                    } catch {
+                        if let window = self?.view.window {
+                            NSAlert(error: error).beginSheetModal(for: window) { _ in }
+                        }
+                    }
+                }
+            case .alertThirdButtonReturn:
+                viewModel.remove(jobID: row.id)
+            default:
+                break
             }
         }
     }
@@ -106,6 +172,7 @@ final class JobQueueViewController: NSViewController {
         modelMenuItem.submenu = NSMenu()
         menu.addItem(modelMenuItem)
         menu.addItem(.separator())
+        menu.addItem(withTitle: String(localized: "Try Again"), action: #selector(retryJob(_:)), keyEquivalent: "")
         menu.addItem(withTitle: String(localized: "Cancel"), action: #selector(cancelJob(_:)), keyEquivalent: "")
         menu.addItem(withTitle: String(localized: "Remove from List"), action: #selector(removeJob(_:)), keyEquivalent: "")
         menu.delegate = self
@@ -166,9 +233,15 @@ final class JobQueueViewController: NSViewController {
         }
     }
 
+    @objc private func retryJob(_ sender: Any?) {
+        if let row = clickedJob?.row {
+            viewModel.retry(jobID: row.id)
+        }
+    }
+
     @objc private func removeJob(_ sender: Any?) {
         if let row = clickedJob?.row {
-            viewModel.remove(jobID: row.id)
+            remove(row)
         }
     }
 }
@@ -187,6 +260,7 @@ extension JobQueueViewController: NSMenuItemValidation {
         switch menuItem.action {
         case #selector(showOutputsInFinder(_:)): return !row.outputURLs.isEmpty
         case #selector(cancelJob(_:)): return row.canCancel
+        case #selector(retryJob(_:)): return viewModel.canRetry(jobID: row.id)
         case #selector(modelChosen(_:)): return viewModel.modelChange(for: row.id) != nil
         default: return true
         }
@@ -200,11 +274,12 @@ extension JobQueueViewController: NSTableViewDataSource, NSTableViewDelegate {
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let cell = tableView.makeView(withIdentifier: JobCellView.identifier, owner: self) as? JobCellView ?? JobCellView()
-        cell.configure(with: displayedRows[row])
+        cell.configure(with: displayedRows[row], annotation: displayedAnnotations[displayedRows[row].id] ?? .init())
         return cell
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
+        guard !isApplyingSelection else { return }
         let index = tableView.selectedRow
         viewModel.select(jobID: displayedRows.indices.contains(index) ? displayedRows[index].id : nil)
     }

@@ -37,6 +37,11 @@ final class JobQueueViewModel {
     /// Media files with subtitles next to them, waiting for the user to
     /// choose between translating those subtitles and transcribing again.
     private(set) var pendingSubtitleChoice: FileIntake?
+    @ObservationIgnored private var waitingChoices: [FileIntake] = []
+    /// Files were added but none is audio, video or subtitles the app reads.
+    private(set) var foundNothingToAdd = false
+    /// A job to show as soon as the queue's snapshot lists it.
+    @ObservationIgnored private var awaitedSelection: UUID?
     /// Jobs whose subtitles were edited since they were last written.
     private(set) var unsavedJobIDs: Set<UUID> = []
     /// Jobs with lines at the language model again (one request each at a time).
@@ -49,6 +54,10 @@ final class JobQueueViewModel {
     private let apiKeyStore: any APIKeyStoring
     private let library: ModelLibrary
     private var snapshotTask: Task<Void, Never>?
+    @ObservationIgnored private var editTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var revisions: [UUID: Int] = [:]
+    /// Staged only until the editor accepts a retranscription via its onEdit callback.
+    @ObservationIgnored private var pendingOriginals: (jobID: UUID, lines: [TimedText], originals: [TimedText])?
 
     init(queue: JobQueue, settingsStore: SettingsStore, apiKeyStore: any APIKeyStoring, library: ModelLibrary) {
         self.queue = queue
@@ -56,10 +65,14 @@ final class JobQueueViewModel {
         self.apiKeyStore = apiKeyStore
         self.library = library
         snapshotTask = Task { [weak self] in
-            for await jobs in await queue.snapshots() {
-                self?.apply(jobs)
+            for await state in await queue.states() {
+                self?.apply(state)
             }
         }
+    }
+
+    isolated deinit {
+        snapshotTask?.cancel()
     }
 
     var selectedJob: Job? {
@@ -83,17 +96,14 @@ final class JobQueueViewModel {
         return jobs.isEmpty ? "" : String(localized: "\(jobs.count) files")
     }
 
-    /// A file is being worked on.
-    var isRunning: Bool {
-        jobs.contains { !$0.status.isFinished && $0.status != .queued }
-    }
+    private(set) var isRunning = false
 
     var canStart: Bool {
         jobs.contains { $0.status == .queued }
     }
 
     var hasFinishedJobs: Bool {
-        jobs.contains { $0.status.isFinished }
+        jobs.contains { $0.status.isFinished && !unsavedJobIDs.contains($0.id) && !hasEditorRequest($0.id) }
     }
 
     /// The models in the models folder, for the toolbar's model menu.
@@ -132,8 +142,12 @@ final class JobQueueViewModel {
     /// Settings.
     func addFiles(_ urls: [URL]) {
         let intake = FileIntake(urls)
-        if intake.mediaWithSubtitles.isEmpty {
+        if intake.isEmpty {
+            foundNothingToAdd = !urls.isEmpty
+        } else if intake.mediaWithSubtitles.isEmpty {
             enqueue(intake)
+        } else if pendingSubtitleChoice != nil {
+            waitingChoices.append(intake)
         } else {
             pendingSubtitleChoice = intake
         }
@@ -143,7 +157,7 @@ final class JobQueueViewModel {
         guard var intake = pendingSubtitleChoice else {
             return
         }
-        pendingSubtitleChoice = nil
+        pendingSubtitleChoice = waitingChoices.isEmpty ? nil : waitingChoices.removeFirst()
         let subtitles = intake.mediaWithSubtitles.map { (subtitleURL: $0.subtitleURL, mediaURL: Optional($0.mediaURL)) }
         switch choice {
         case .editSubtitles:
@@ -168,7 +182,11 @@ final class JobQueueViewModel {
             Task {
                 // Ready at once: show the first one in the editor.
                 if let first = await queue.openSubtitles(subtitles).first {
-                    select(jobID: first)
+                    selectOnceListed(first)
+                } else if let open = jobs.first(where: { job in
+                    job.kind == .subtitleEditing && subtitles.contains { $0.subtitleURL.standardizedFileURL == job.sourceURL.standardizedFileURL }
+                }) {
+                    select(jobID: open.id)  // already in the list
                 }
             }
         }
@@ -186,20 +204,65 @@ final class JobQueueViewModel {
 
     /// The editor changed a job's subtitles; they are written on Save.
     func updateSubtitles(of jobID: UUID, to lines: [TimedText]) {
+        guard let index = jobs.firstIndex(where: { $0.id == jobID }), jobs[index].status == .completed else { return }
+        var originals: [TimedText]?
+        if let pending = pendingOriginals, pending.jobID == jobID {
+            if pending.lines == lines { originals = pending.originals }
+            pendingOriginals = nil
+        }
+        // Switching away and back before the next actor snapshot must show this edit.
+        jobs[index].segments = lines
+        if let originals { jobs[index].linesBeforeLanguageModel = originals }
+        markEdited(jobID)
+        let previous = editTasks[jobID]
+        editTasks[jobID] = Task { [queue] in
+            await previous?.value
+            await queue.replaceSegments(of: jobID, with: lines, originals: originals)
+        }
+    }
+
+    /// The answer for a file that is no longer shown, so there is no editor
+    /// to put it in: it goes to the job itself. Lines edited, retimed or
+    /// removed since they were sent are left alone.
+    func applyRetranslation(_ newLines: [TimedText], sentLines: [TimedText], to jobID: UUID) {
+        guard newLines.count == sentLines.count, var lines = jobs.first(where: { $0.id == jobID })?.segments else { return }
+        for index in newLines.indices where lines.indices.contains(index) && lines[index] == sentLines[index] {
+            lines[index].text = newLines[index].text
+        }
+        if lines != jobs.first(where: { $0.id == jobID })?.segments {
+            updateSubtitles(of: jobID, to: lines)
+        }
+    }
+
+    /// The same for a stretch transcribed again; false when the lines
+    /// changed since.
+    func applyRetranscription(_ result: JobQueue.Retranscription, sentLines: [TimedText], to jobID: UUID) -> Bool {
+        guard jobs.first(where: { $0.id == jobID })?.segments == sentLines else { return false }
+        if let originals = result.originals {
+            pendingOriginals = (jobID, result.lines, originals)
+        }
+        updateSubtitles(of: jobID, to: result.lines)
+        return true
+    }
+
+    private func markEdited(_ jobID: UUID) {
+        revisions[jobID, default: 0] += 1
         unsavedJobIDs.insert(jobID)
-        Task { await queue.replaceSegments(of: jobID, with: lines) }
+    }
+
+    private func hasEditorRequest(_ jobID: UUID) -> Bool {
+        retranscribingJobIDs.contains(jobID) || retranslatingJobIDs.contains(jobID)
     }
 
     /// The language model is on and has a model to send lines to.
     var canUseLanguageModel: Bool {
         let llm = settingsStore.settings.llm
-        return llm.isEnabled && !llm.model.isEmpty
+        return llm.isEnabled && !llm.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// The language `job`'s subtitles are written in, for the spell checker;
-    /// a translation is taken to be in the current target language.
+    /// Keep the language used for this file when the user changes the target.
     func subtitleLanguage(of job: Job) -> String? {
-        SpellingLanguage.of(job, targetLanguage: settingsStore.settings.llm.targetLanguage)
+        SpellingLanguage.of(job, targetLanguage: job.translationLanguage ?? settingsStore.settings.llm.targetLanguage)
     }
 
     /// Both sides of the glossary's entries: names and terms with a known
@@ -216,7 +279,12 @@ final class JobQueueViewModel {
         }
         retranslatingJobIDs.insert(jobID)
         defer { retranslatingJobIDs.remove(jobID) }
-        return try await queue.retranslate(lineIndices, of: lines, in: jobID, with: llm)
+        await editTasks[jobID]?.value
+        let result = try await queue.retranslate(lineIndices, of: lines, in: jobID, with: llm)
+        if result.correctedOriginals != nil, jobs.first(where: { $0.id == jobID })?.writesOriginalLines == true {
+            markEdited(jobID)
+        }
+        return result
     }
 
     /// Whether the job's Japanese transcript can be proofread now: the
@@ -238,9 +306,10 @@ final class JobQueueViewModel {
         }
         retranslatingJobIDs.insert(jobID)
         defer { retranslatingJobIDs.remove(jobID) }
+        await editTasks[jobID]?.value
         let result = try await queue.proofread(lineIndices, of: lines, in: jobID, with: llm)
         if result.correctedOriginals, result.correctedCount > 0, jobs.first(where: { $0.id == jobID })?.writesOriginalLines == true {
-            unsavedJobIDs.insert(jobID)
+            markEdited(jobID)
         }
         return result
     }
@@ -250,8 +319,8 @@ final class JobQueueViewModel {
         guard let job = jobs.first(where: { $0.id == jobID }) else {
             return false
         }
-        return job.mediaURL != nil && (job.model != nil || library.selectedModel != nil)
-            && !retranscribingJobIDs.contains(jobID) && !retranslatingJobIDs.contains(jobID)
+        return job.status == .completed && job.mediaURL != nil && (job.model != nil || library.selectedModel != nil)
+            && !hasEditorRequest(jobID)
     }
 
     /// Transcribes the time the chosen lines cover again (and translates
@@ -261,19 +330,31 @@ final class JobQueueViewModel {
         let configuration = settingsStore.settings.queueConfiguration(apiKeys: apiKeyStore)
         retranscribingJobIDs.insert(jobID)
         defer { retranscribingJobIDs.remove(jobID) }
-        return try await queue.retranscribe(
+        await editTasks[jobID]?.value
+        let result = try await queue.retranscribe(
             lineIndices, of: lines, in: jobID, model: library.selectedModel, configuration: configuration
         )
+        if let originals = result.originals, selectedJobID == jobID, selectedJob?.segments == lines,
+           selectedJob?.linesBeforeLanguageModel != originals {
+            pendingOriginals = (jobID, result.lines, originals)
+            // A source-only correction does not trigger the editor's text-change callback.
+            if result.lines == lines { updateSubtitles(of: jobID, to: lines) }
+        }
+        return result
     }
 
     /// Writes the job's subtitle files again.
     func saveSubtitles(of jobID: UUID) async throws {
+        let revision = revisions[jobID]
+        await editTasks[jobID]?.value
         _ = try await queue.saveSubtitles(of: jobID)
+        guard revision == revisions[jobID] else { return }
+        editTasks[jobID] = nil
         unsavedJobIDs.remove(jobID)
     }
 
     func saveAllSubtitles() async throws {
-        for jobID in unsavedJobIDs {
+        while let jobID = unsavedJobIDs.first {
             try await saveSubtitles(of: jobID)
         }
     }
@@ -306,11 +387,13 @@ final class JobQueueViewModel {
             switch mode {
             case .edit:
                 if let opened = await queue.openSubtitles([file]).first {
-                    select(jobID: opened)
+                    selectOnceListed(opened)
                 }
             case .translate:
+                // An empty editor must never send deleted text from the disk copy.
+                guard !lines.isEmpty else { return }
                 if let created = await queue.addSubtitleTranslations([file], lines: lines).first {
-                    select(jobID: created)
+                    selectOnceListed(created)
                     startQueue()
                 }
             }
@@ -319,6 +402,44 @@ final class JobQueueViewModel {
 
     private static func isFailed(_ job: Job) -> Bool {
         if case .failed = job.status { true } else { false }
+    }
+
+    /// A failed or cancelled job that can run again. One whose subtitles are
+    /// made but could not be written is saved again instead.
+    func canRetry(jobID: UUID) -> Bool {
+        guard let job = jobs.first(where: { $0.id == jobID }), Self.isFailed(job) || job.status == .cancelled,
+              job.pendingOutputURLs.isEmpty else {
+            return false
+        }
+        guard let model = job.model else { return true }
+        return modelChange(for: jobID) != nil && models.contains { $0.id == model.id }
+    }
+
+    /// Runs the job again as it was asked for: the same speech model, or for
+    /// a translation the lines the editor has now, else the file's.
+    func retry(jobID: UUID) {
+        guard canRetry(jobID: jobID), let job = jobs.first(where: { $0.id == jobID }) else { return }
+        if let model = job.model {
+            changeModel(of: jobID, toModelWithID: model.id)
+            return
+        }
+        let file = (subtitleURL: job.sourceURL, mediaURL: job.mediaURL)
+        let editedLines = jobs.first { $0.kind == .subtitleEditing && $0.sourceURL == job.sourceURL && $0.status == .completed }?.segments
+        Task {
+            await queue.remove(jobID)
+            if job.kind == .subtitleEditing {
+                if let opened = await queue.openSubtitles([file]).first {
+                    selectOnceListed(opened)
+                }
+            } else if let created = await queue.addSubtitleTranslations([file], lines: editedLines ?? job.linesBeforeLanguageModel).first {
+                selectOnceListed(created)
+                startQueue()
+            }
+        }
+    }
+
+    func dismissNothingToAdd() {
+        foundNothingToAdd = false
     }
 
     func dismissMissingModels() {
@@ -353,7 +474,7 @@ final class JobQueueViewModel {
     }
 
     func modelChange(for jobID: UUID) -> ModelChange? {
-        guard let job = jobs.first(where: { $0.id == jobID }), job.model != nil else {
+        guard let job = jobs.first(where: { $0.id == jobID }), job.model != nil, !hasEditorRequest(jobID) else {
             return nil
         }
         if job.status == .queued {
@@ -380,12 +501,12 @@ final class JobQueueViewModel {
 
     /// Transcribes the file with another model; a finished file starts again.
     func changeModel(of jobID: UUID, toModelWithID modelID: String) {
-        guard modelChange(for: jobID) != nil, let model = models.first(where: { $0.id == modelID }) else {
+        guard let change = modelChange(for: jobID), let model = models.first(where: { $0.id == modelID }) else {
             return
         }
         Task {
             await queue.changeModel(of: jobID, to: model)
-            startQueue()
+            if change == .transcribeAgain { startQueue() }
         }
     }
 
@@ -395,30 +516,62 @@ final class JobQueueViewModel {
 
     func remove(jobID: UUID) {
         unsavedJobIDs.remove(jobID)
+        revisions[jobID] = nil
+        editTasks[jobID] = nil
         Task { await queue.remove(jobID) }
     }
 
     /// Finished files leave the list, except those with unsaved edits.
     func clearFinished() {
-        let removable = jobs.filter { $0.status.isFinished && !unsavedJobIDs.contains($0.id) }.map(\.id)
+        let removable = jobs.filter { $0.status.isFinished && !unsavedJobIDs.contains($0.id) && !hasEditorRequest($0.id) }.map(\.id)
         Task {
-            for jobID in removable {
+            for jobID in removable where !unsavedJobIDs.contains(jobID) && !hasEditorRequest(jobID) {
+                revisions[jobID] = nil
+                editTasks[jobID] = nil
                 await queue.remove(jobID)
             }
         }
     }
 
     func select(jobID: UUID?) {
+        awaitedSelection = nil
+        if jobID != selectedJobID { pendingOriginals = nil }
         selectedJobID = jobID
     }
 
     // MARK: Private
 
-    private func apply(_ jobs: [Job]) {
-        self.jobs = jobs
+    /// Selects a job just created: a snapshot from before it may still be on
+    /// its way, and would drop a selection it does not list.
+    private func selectOnceListed(_ jobID: UUID) {
+        if jobs.contains(where: { $0.id == jobID }) {
+            select(jobID: jobID)
+        } else {
+            awaitedSelection = jobID
+        }
+    }
+
+    private func apply(_ state: JobQueue.State) {
+        var incoming = state.jobs
+        for index in incoming.indices {
+            let id = incoming[index].id
+            if case .failed = incoming[index].status, !incoming[index].pendingOutputURLs.isEmpty {
+                unsavedJobIDs.insert(id)
+            }
+            if editTasks[id] != nil, incoming[index].status == .completed,
+               let local = jobs.first(where: { $0.id == id }), local.segments != incoming[index].segments {
+                incoming[index].segments = local.segments
+            }
+        }
+        if !unsavedJobIDs.isEmpty { unsavedJobIDs.formIntersection(incoming.map(\.id)) }
+        isRunning = state.isRunning
+        jobs = incoming
         rows = jobs.map(Self.row(for:))
         if let selectedJobID, !jobs.contains(where: { $0.id == selectedJobID }) {
             self.selectedJobID = nil
+        }
+        if let awaitedSelection, jobs.contains(where: { $0.id == awaitedSelection }) {
+            select(jobID: awaitedSelection)
         }
     }
 

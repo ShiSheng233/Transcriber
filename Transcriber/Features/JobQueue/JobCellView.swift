@@ -26,6 +26,7 @@ final class JobCellView: NSTableCellView {
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
         progressRing.style = .spinning
+        progressRing.setAccessibilityLabel(String(localized: "Progress"))
         progressRing.controlSize = .small
         progressRing.isIndeterminate = false
         progressRing.minValue = 0
@@ -61,28 +62,45 @@ final class JobCellView: NSTableCellView {
         fatalError("JobCellView is created in code")
     }
 
-    func configure(with row: JobQueueViewModel.Row) {
+    /// What the row shows besides the job's own status.
+    struct Annotation: Equatable {
+        /// Edits not saved yet.
+        var isEdited = false
+        /// Lines being transcribed or translated again from the editor.
+        var activity: String?
+    }
+
+    func configure(with row: JobQueueViewModel.Row, annotation: Annotation) {
         if displayedSource != row.sourceURL {
             displayedSource = row.sourceURL
             iconView.image = NSWorkspace.shared.icon(forFile: row.sourceURL.path)
         }
         nameLabel.stringValue = row.fileName
         nameLabel.toolTip = row.sourceURL.path
-        detailLabel.stringValue = row.shortStatus
+        detailLabel.stringValue = annotation.activity
+            ?? (annotation.isEdited ? String(localized: "Edited · \(row.shortStatus)") : row.shortStatus)
         detailLabel.toolTip = row.statusText
 
-        if let fraction = row.fractionCompleted, row.canCancel {
+        // An editor request has no known progress, so its ring spins.
+        progressRing.isIndeterminate = annotation.activity != nil
+        if annotation.activity != nil {
+            progressRing.isHidden = false
+            progressRing.startAnimation(nil)
+        } else if let fraction = row.fractionCompleted, row.canCancel {
+            progressRing.stopAnimation(nil)
             progressRing.isHidden = false
             progressRing.doubleValue = fraction
         } else {
+            progressRing.stopAnimation(nil)
             progressRing.isHidden = true
         }
         let symbol: (name: String, color: NSColor)? = switch row.outcome {
         case .warning: ("exclamationmark.triangle.fill", .systemOrange)
         case .failed: ("xmark.circle.fill", .systemRed)
-        case .none, .done: nil
+        case .done: ("checkmark.circle.fill", .systemGreen)
+        case .none: nil
         }
-        stateIcon.isHidden = symbol == nil
+        stateIcon.isHidden = symbol == nil || !progressRing.isHidden
         stateIcon.image = symbol.flatMap { NSImage(systemSymbolName: $0.name, accessibilityDescription: row.statusText) }
         stateIcon.contentTintColor = symbol?.color
     }
