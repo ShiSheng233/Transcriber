@@ -54,14 +54,12 @@ public enum TermVariants {
                 glossarySpellingByKey[key] = term.trimmingCharacters(in: .whitespaces)
             }
         }
-        var keys = Set(glossarySpellingByKey.keys)
-        for token in tokenized.joined() where token.script.startsTerm && token.folded.count >= minimumLength {
-            keys.insert(token.folded)
-        }
+        let keys = termKeys(in: tokenized, including: Set(glossarySpellingByKey.keys), minimumLength: minimumLength)
+        let longestKey = keys.lazy.map(\.count).max() ?? 0
 
         var countsByKey: [String: [String: Int]] = [:]
         for lineTokens in tokenized {
-            for occurrence in occurrences(of: keys, in: lineTokens) {
+            for occurrence in occurrences(of: keys, longestKey: longestKey, in: lineTokens) {
                 countsByKey[occurrence.key, default: [:]][occurrence.spelling, default: 0] += 1
             }
         }
@@ -88,11 +86,24 @@ public enum TermVariants {
     /// to keep, matched the same way as `groups`.
     /// - Parameter spellings: the spelling to keep by group key.
     public static func unifying(_ texts: [String], to spellings: [String: String]) -> [String] {
-        let keys = Set(spellings.keys)
-        guard !keys.isEmpty else { return texts }
-        return texts.map { text in
-            let lineTokens = tokens(of: text)
-            let found = occurrences(of: keys, in: lineTokens)
+        unifying(texts, to: spellings, glossaryTerms: [])
+    }
+
+    /// Use the same glossary as the consistency check, including terms
+    /// the user left unchecked.
+    public static func unifying(_ texts: [String], to spellings: [String: String], glossaryTerms: [String]) -> [String] {
+        guard !spellings.isEmpty else { return texts }
+        // A longer term still occupies its runs when its group is unchecked
+        // or already consistent. Do not replace a shorter term inside it.
+        let tokenized = texts.map(tokens(of:))
+        var included = Set(spellings.keys)
+        for term in glossaryTerms {
+            included.insert(fold(term.trimmingCharacters(in: .whitespaces)))
+        }
+        let keys = termKeys(in: tokenized, including: included, minimumLength: minimumTermLength)
+        let longestKey = keys.lazy.map(\.count).max() ?? 0
+        return zip(texts, tokenized).map { text, lineTokens in
+            let found = occurrences(of: keys, longestKey: longestKey, in: lineTokens).filter { spellings[$0.key] != nil }
             guard !found.isEmpty else { return text }
             var result = ""
             var next = 0
@@ -174,13 +185,16 @@ public enum TermVariants {
             tokens.append(Token(text: run, folded: fold(run), script: runScript))
             run = ""
         }
-        for character in text {
+        for index in text.indices {
+            let character = text[index]
             let value = character.unicodeScalars.first?.value ?? 0
             var script = script(of: character)
             if longVowelMarks.contains(value), runScript == .katakana || runScript == .hiragana {
                 script = runScript
             } else if middleDots.contains(value), runScript == .katakana {
-                script = .katakana
+                // A separator after a name belongs to the sentence.
+                let next = text.index(after: index)
+                script = next < text.endIndex && Self.script(of: text[next]) == .katakana ? .katakana : .other
             } else if longVowelMarks.contains(value) || middleDots.contains(value) {
                 script = .other
             }
@@ -222,10 +236,17 @@ public enum TermVariants {
         return String(folded)
     }
 
+    private static func termKeys(in tokenized: [[Token]], including initial: Set<String>, minimumLength: Int) -> Set<String> {
+        var keys = initial
+        for token in tokenized.joined() where token.script.startsTerm && token.folded.count >= minimumLength {
+            keys.insert(token.folded)
+        }
+        return keys
+    }
+
     /// Where any of `keys` occurs on whole runs, the longest match first,
     /// left to right without overlaps.
-    private static func occurrences(of keys: Set<String>, in tokens: [Token]) -> [Occurrence] {
-        let longestKey = keys.map(\.count).max() ?? 0
+    private static func occurrences(of keys: Set<String>, longestKey: Int, in tokens: [Token]) -> [Occurrence] {
         var found: [Occurrence] = []
         var start = 0
         while start < tokens.count {

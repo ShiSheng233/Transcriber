@@ -61,6 +61,24 @@ struct SubtitleArrangingTests {
         #expect(SubtitleSelection.combined([1, 2], with: [0, 1], mode: .replace) == [1, 2])
     }
 
+    @Test func selectionIncludesFastLinesEvenWhenTheGridOmitsTheirSpeed() {
+        let lines = [line(0, 0.05, "fast"), line(1, 1.2, String(repeating: "x", count: 22)), line(2, 2, "empty")]
+        #expect(SubtitleSelection.matching(.readingSpeedAbove(20), in: lines) == [0, 1])
+    }
+
+    @Test func aZeroLengthLineHasNoOverlapInEitherTheGridOrTheSelection() {
+        let lines = [line(0, 2), line(0, 0), line(1, 1)]
+        #expect(SubtitleSelection.matching(.overlapping, in: lines).isEmpty)
+        #expect(SubtitleEditing.overlapping(0, in: lines).isEmpty)
+        #expect(SubtitleEditing.overlapping(2, in: lines).isEmpty)
+    }
+
+    @Test func simultaneousSpeakersKeepTheirDistinctOriginals() {
+        let originals = [line(0, 1, "一"), line(0, 1, "二")]
+        let translated = [line(0, 1, "one"), line(0, 1, "two")]
+        #expect(SubtitleSources.originals(of: translated, in: originals) == ["一", "二"])
+    }
+
     @Test func findsOriginalsByTimesThenByMiddle() {
         let originals = [line(0, 1, "一"), line(1, 2, "二"), line(2, 3, "三")]
         let edited = [line(0, 1, "one"), line(0.9, 3, "two three"), line(5, 6, "added")]

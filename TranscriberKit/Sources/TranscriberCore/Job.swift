@@ -20,7 +20,7 @@ public struct Job: Identifiable, Hashable, Sendable {
     public let mediaURL: URL?
     public var status: JobStatus
     /// While transcribing, each finished chunk's subtitles (a preview); the
-    /// final subtitles once the job completed; empty if it failed.
+    /// final subtitles once recognition or translation has finished, even if writing fails.
     public var segments: [TimedText]
     /// The lines as they were before the language model changed them, so
     /// chosen lines can be sent again; empty if it never ran.
@@ -28,11 +28,15 @@ public struct Job: Identifiable, Hashable, Sendable {
     /// Files carry each line's original under it (bilingual subtitles): set
     /// when the language model translated with the original kept.
     public var writesOriginalLines: Bool
+    /// The target used for this translation, independent of later settings changes.
+    public var translationLanguage: String?
     /// Where the VAD heard speech, without its padding, for snapping times
     /// in the editor; empty for subtitle files and jobs not yet transcribed.
     public var speechSpans: [SpeechSpan]
     /// Subtitle files written for this job.
     public var outputURLs: [URL]
+    /// A failed export can be retried with Save without repeating recognition or translation.
+    public var pendingOutputURLs: [URL] = []
     /// Set when the job finished but an optional step (the LLM) did not.
     public var warning: String?
 

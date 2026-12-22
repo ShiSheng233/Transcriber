@@ -36,6 +36,12 @@ struct SubtitleEditingTests {
         #expect(SubtitleEditing.merge([1], in: lines).lines == lines)  // one line: nothing to join
     }
 
+    @Test mutating func aRepeatedIndexNeverConsumesAnUnselectedLine() {
+        #expect(SubtitleEditing.merge([1, 1], in: lines).lines == lines)
+        let result = SubtitleEditing.mergeKeepingFirstText([0, 2, 2], in: lines)
+        #expect(result.lines == [line(0, 6, "a"), line(1, 2, "b")])
+    }
+
     @Test func splitsAtTheCursorWithEstimatedTimes() {
         let result = SubtitleEditing.split(0, atCharacter: 6, in: [line(0, 4, "Hello world.")])
         #expect(result.lines.map(\.text) == ["Hello", "world."])
@@ -50,6 +56,25 @@ struct SubtitleEditingTests {
         let one = SubtitleEditing.shift([2], by: -4_500, in: lines)
         #expect(one.lines.map(\.text) == ["a", "c", "b"])  // re-sorted
         #expect(one.selection == [1])
+    }
+
+    @Test func millisecondShiftsPreserveSubmillisecondSplitPoints() {
+        let parts = SubtitleEditing.split(0, atCharacter: 1, in: [line(0, 1, "abc")]).lines
+        let moved = SubtitleEditing.shift([], by: 500, in: parts).lines
+        #expect(moved[0].end == parts[0].end + AudioTime(milliseconds: 500))
+        #expect(moved[1].start == moved[0].end)
+    }
+
+    @Test func editingAtTheImportLimitKeepsTimesRepresentable() {
+        let limit = AudioTime.maximumSubtitleTime
+        let second = AudioTime(seconds: 1)
+        let line = TimedText(start: limit - second - second, end: limit - second, text: "last")
+        let moved = SubtitleEditing.shift([], by: Int.max, in: [line]).lines[0]
+        #expect(moved.end == limit)
+        #expect(moved.end - moved.start == second)
+        #expect(SubtitleEditing.insert(after: 0, in: [line]).lines[1].end == limit)
+        let shifted = SubtitleEditing.shift([0], by: AudioTime(samples: Int.max), changing: .start, in: [line])
+        #expect(shifted.lines[0].start == line.end)
     }
 
     @Test mutating func setsTimesWithoutCrossing() {

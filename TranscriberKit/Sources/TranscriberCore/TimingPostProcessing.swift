@@ -105,15 +105,19 @@ public enum TimingPostProcessing {
 
         // Lead-ins first, so each lead-out stops at the next line's padded start.
         if let leadIn = settings.leadIn {
-            for (position, index) in order.enumerated() where chosenSet.contains(index) {
-                let previousEnd = position > 0 ? result[order[position - 1]].end : AudioTime.zero
+            // A long line may extend past several shorter ones nested in it.
+            var previousEnd = AudioTime.zero
+            for index in order {
+                defer { previousEnd = max(previousEnd, result[index].end) }
+                guard chosenSet.contains(index) else { continue }
                 let padded = result[index].start > leadIn ? result[index].start - leadIn : .zero
                 result[index].start = max(padded, min(previousEnd, result[index].start))
             }
         }
         if let leadOut = settings.leadOut {
             for (position, index) in order.enumerated() where chosenSet.contains(index) {
-                let padded = result[index].end + leadOut
+                let room = max(AudioTime.maximumSubtitleTime - result[index].end, .zero)
+                let padded = result[index].end + min(leadOut, room)
                 if position + 1 < order.count {
                     let nextStart = result[order[position + 1]].start
                     result[index].end = min(padded, max(nextStart, result[index].end))
@@ -150,8 +154,8 @@ public enum TimingPostProcessing {
                 guard distance > .zero && distance < threshold else {
                     continue
                 }
-                let low = min(end, start)
-                let meeting = low + AudioTime(samples: Int((Double(distance.samples) * settings.adjacentBias).rounded()))
+                let offset = Double((start - end).samples) * settings.adjacentBias
+                let meeting = end + AudioTime(samples: Int(offset.rounded()))
                 result[index].end = max(meeting, result[index].start)
                 result[next].start = min(meeting, result[next].end)
             }

@@ -6,6 +6,8 @@ public struct AudioTime: Hashable, Comparable, Sendable, Codable {
     /// Whisper and the VAD both consume 16 kHz mono audio.
     public static let sampleRate = 16_000
     public static let zero = AudioTime(samples: 0)
+    /// Upper bound for imported and edited subtitle timestamps (1,000 hours).
+    public static let maximumSubtitleTime = AudioTime(seconds: 1_000 * 3_600)
 
     private static let samplesPerMillisecond = sampleRate / 1_000
 

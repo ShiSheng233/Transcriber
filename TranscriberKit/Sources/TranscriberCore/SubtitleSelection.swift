@@ -23,7 +23,7 @@ public enum SubtitleSelection {
     public static func matching(_ criterion: Criterion, in lines: [TimedText]) -> [Int] {
         switch criterion {
         case .readingSpeedAbove(let limit):
-            return lines.indices.filter { (SubtitleEditing.charactersPerSecond(lines[$0]) ?? 0) > limit }
+            return lines.indices.filter { (SubtitleEditing.readingSpeed(lines[$0]) ?? 0) > limit }
         case .overlapping:
             return overlappingIndices(lines)
         case .durationBelow(let duration):
@@ -52,7 +52,7 @@ public enum SubtitleSelection {
         let order = lines.indices.sorted { (lines[$0].start, $0) < (lines[$1].start, $1) }
         var result = Set<Int>()
         var latest: Int?
-        for index in order {
+        for index in order where lines[index].start < lines[index].end {
             if let latest, lines[latest].end > lines[index].start {
                 result.insert(latest)
                 result.insert(index)

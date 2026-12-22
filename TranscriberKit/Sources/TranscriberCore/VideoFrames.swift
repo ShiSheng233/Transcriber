@@ -11,8 +11,10 @@ public struct VideoFrames: Hashable, Sendable {
     public let frameTimes: [AudioTime]
     /// Indices into `frameTimes`, ascending.
     public let keyframes: [Int]
-    /// Frames beyond either end are this far apart (the average).
-    private let averageFrameSamples: Double
+    /// Beyond either edge the spacing is sampleSpan / (frameCount - 1).
+    /// Keep the ratio exact. Extrapolating a representable subtitle time
+    /// can put the next frame just outside the range of an Int.
+    private let sampleSpan: Int128
 
     /// Boundaries are placed on the coarsest of these grids that has a point
     /// between the two frames: ASS and LRC write centiseconds, SRT and VTT
@@ -32,7 +34,7 @@ public struct VideoFrames: Hashable, Sendable {
             return nil
         }
         self.frameTimes = sorted
-        averageFrameSamples = Double((last - first).samples) / Double(sorted.count - 1)
+        sampleSpan = Int128(last.samples) - Int128(first.samples)
         let indices = Set(keyframeTimes).compactMap { time -> Int? in
             let index = Self.firstIndex(atOrAfter: time, in: sorted)
             return index < sorted.count && sorted[index] == time ? index : nil
@@ -55,7 +57,10 @@ public struct VideoFrames: Hashable, Sendable {
             return frameTimes[index]
         }
         let (edge, offset) = index < 0 ? (frameTimes[0], index) : (frameTimes[frameCount - 1], index - (frameCount - 1))
-        return edge + AudioTime(samples: Int((Double(offset) * averageFrameSamples).rounded()))
+        let intervals = Int128(frameCount - 1)
+        let half = intervals / 2
+        let samples = (Int128(offset) * sampleSpan + (offset < 0 ? -half : half)) / intervals
+        return AudioTime(samples: Int(clamping: Int128(edge.samples) + samples))
     }
 
     /// Aegisub `FrameAtTime(time, START)`: the first frame shown at or after
@@ -65,15 +70,16 @@ public struct VideoFrames: Hashable, Sendable {
         guard index == 0 || index == frameCount else {
             return index
         }
-        // Outside the frames: estimate, then settle on the exact one.
-        var frame = index == 0
-            ? -Int((Double((frameTimes[0] - time).samples) / averageFrameSamples).rounded(.down))
-            : frameCount - 1 + Int((Double((time - frameTimes[frameCount - 1]).samples) / averageFrameSamples).rounded(.up))
-        while self.time(ofFrame: frame - 1) >= time {
-            frame -= 1
+        // Truncating the inverse ratio is at most one frame off: adjacent
+        // frames are separated by at least one sample, even after rounding.
+        let edge = index == 0 ? 0 : frameCount - 1
+        let distance = Int128(time.samples) - Int128(frameTimes[edge].samples)
+        let frame = Int(clamping: Int128(edge) + distance * Int128(frameCount - 1) / sampleSpan)
+        if frame > Int.min, self.time(ofFrame: frame - 1) >= time {
+            return frame - 1
         }
-        while self.time(ofFrame: frame) < time {
-            frame += 1
+        if frame < Int.max, self.time(ofFrame: frame) < time {
+            return frame + 1
         }
         return frame
     }
@@ -81,25 +87,32 @@ public struct VideoFrames: Hashable, Sendable {
     /// Aegisub `FrameAtTime(time, END)`: the last frame shown before `time`,
     /// the last one a line ending then is on.
     public func lastFrame(shownBefore time: AudioTime) -> Int {
-        firstFrame(shownFrom: time) - 1
+        Int(clamping: Int128(firstFrame(shownFrom: time)) - 1)
     }
 
     /// Aegisub `TimeAtFrame(frame, START)`: a start that shows first on
     /// `frame`, halfway from the frame before (on a grid a format writes
     /// exactly), so a player's rounding cannot move it a frame.
     public func startTime(ofFrame index: Int) -> AudioTime {
-        let previous = time(ofFrame: index - 1)
         let current = time(ofFrame: index)
-        let middle = previous.samples + (current.samples - previous.samples) / 2
-        let onGrid = Self.boundaryGrids.lazy.map { grid in
-            AudioTime(samples: Int((Double(middle) / Double(grid.samples)).rounded()) * grid.samples)
-        }.first { previous < $0 && $0 <= current }
-        return max(onGrid ?? AudioTime(samples: middle), .zero)
+        guard current > .zero else { return .zero }
+        let previous = time(ofFrame: index - 1)
+        let middle = max(0, (Int128(previous.samples) + Int128(current.samples)) / 2)
+        for grid in Self.boundaryGrids {
+            let step = Int128(grid.samples)
+            let boundary = (middle + step / 2) / step * step
+            if boundary > previous.samples, boundary <= current.samples {
+                return AudioTime(samples: Int(boundary))
+            }
+        }
+        // With consecutive sample timestamps the midpoint rounds down to
+        // the previous frame. Only the current sample is in (previous, current].
+        return middle > previous.samples ? AudioTime(samples: Int(middle)) : current
     }
 
     /// Aegisub `TimeAtFrame(frame, END)`: an end whose last frame is `frame`.
     public func endTime(ofFrame index: Int) -> AudioTime {
-        startTime(ofFrame: index + 1)
+        startTime(ofFrame: Int(clamping: Int128(index) + 1))
     }
 
     /// A start or end at `time` moved onto the frame boundary that keeps it

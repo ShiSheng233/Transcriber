@@ -18,18 +18,15 @@ public enum SubtitleEditing {
     /// An empty line right after `index`, starting where it ends and cut
     /// short at the next line's start (Aegisub's insert after).
     public static func insert(after index: Int, in lines: [TimedText]) -> Outcome {
-        guard lines.indices.contains(index) else {
-            let start = lines.last?.end ?? .zero
-            return Outcome(lines: lines + [TimedText(start: start, end: start + newLineDuration, text: "")], selection: [lines.count])
-        }
-        let start = lines[index].end
-        var end = start + newLineDuration
-        if index + 1 < lines.count, lines[index + 1].start > start {
-            end = min(end, lines[index + 1].start)
+        let insertion = lines.indices.contains(index) ? index + 1 : lines.count
+        let start = insertion > 0 ? lines[insertion - 1].end : .zero
+        var end = start + min(newLineDuration, max(AudioTime.maximumSubtitleTime - start, .zero))
+        if insertion < lines.count, lines[insertion].start > start {
+            end = min(end, lines[insertion].start)
         }
         var result = lines
-        result.insert(TimedText(start: start, end: end, text: ""), at: index + 1)
-        return Outcome(lines: result, selection: [index + 1])
+        result.insert(TimedText(start: start, end: end, text: ""), at: insertion)
+        return Outcome(lines: result, selection: [insertion])
     }
 
     /// An empty line right before `index`, ending where it starts and cut
@@ -98,7 +95,7 @@ public enum SubtitleEditing {
     /// first start to the last end, with their texts joined. Needs two or
     /// more lines; the first selected line's position is kept.
     public static func merge(_ indices: [Int], in lines: [TimedText]) -> Outcome {
-        let chosen = indices.filter(lines.indices.contains).sorted()
+        let chosen = Set(indices.filter(lines.indices.contains)).sorted()
         guard chosen.count >= 2, let first = chosen.first else {
             return Outcome(lines: lines, selection: chosen)
         }
@@ -142,23 +139,11 @@ public enum SubtitleEditing {
     /// Moves the lines (all of them for an empty `indices`) by `offset`
     /// milliseconds, never before zero, then keeps the list sorted.
     public static func shift(_ indices: [Int], by offsetMilliseconds: Int, in lines: [TimedText]) -> Outcome {
-        let chosen = indices.isEmpty ? Set(lines.indices) : Set(indices)
-        let moved = lines.enumerated().map { index, line -> (line: TimedText, wasChosen: Bool) in
-            guard chosen.contains(index) else {
-                return (line, false)
-            }
-            let duration = line.end.milliseconds - line.start.milliseconds
-            let start = max(line.start.milliseconds + offsetMilliseconds, 0)
-            var moved = line
-            moved.start = AudioTime(milliseconds: start)
-            moved.end = AudioTime(milliseconds: start + duration)
-            return (moved, true)
-        }
-        let sorted = moved.enumerated().sorted { ($0.element.line.start, $0.offset) < ($1.element.line.start, $1.offset) }
-        return Outcome(
-            lines: sorted.map(\.element.line),
-            selection: sorted.enumerated().filter { $0.element.element.wasChosen && !indices.isEmpty }.map(\.offset)
-        )
+        let chosen = indices.isEmpty ? Array(lines.indices) : indices
+        let limit = AudioTime.maximumSubtitleTime.milliseconds
+        let offset = AudioTime(milliseconds: min(max(offsetMilliseconds, -limit), limit))
+        let moved = shiftedTimes(chosen, by: offset, changing: .both, in: lines)
+        return sortedByStart(moved, keeping: indices)
     }
 
     /// New times for one line; the other end moves along if they would cross.
@@ -199,13 +184,18 @@ public enum SubtitleEditing {
     /// punctuation ignored); `nil` where Aegisub leaves the cell blank: lines
     /// of 100 ms or less, or above 100 CPS.
     public static func charactersPerSecond(_ line: TimedText) -> Double? {
-        let milliseconds = line.end.milliseconds - line.start.milliseconds
-        guard milliseconds > 100 else {
+        guard line.end - line.start > AudioTime(milliseconds: 100), let speed = readingSpeed(line), speed <= 100 else {
             return nil
         }
-        let count = line.text.filter { !$0.isWhitespace && !$0.isPunctuation && !$0.isSymbol }.count
-        let speed = Double(count) * 1_000 / Double(milliseconds)
-        return speed > 100 ? nil : speed
+        return speed
+    }
+
+    /// Select Lines also needs speeds outside the grid's display range.
+    static func readingSpeed(_ line: TimedText) -> Double? {
+        let duration = line.end - line.start
+        guard duration > .zero else { return nil }
+        let count = line.text.lazy.filter { !$0.isWhitespace && !$0.isPunctuation && !$0.isSymbol }.count
+        return Double(count) / duration.seconds
     }
 
     /// Lines whose time overlaps `index`'s (Aegisub shows them in red).
@@ -214,7 +204,10 @@ public enum SubtitleEditing {
             return []
         }
         let line = lines[index]
-        return Set(lines.indices.filter { $0 != index && lines[$0].start < line.end && line.start < lines[$0].end })
+        guard line.start < line.end else { return [] }
+        return Set(lines.indices.filter {
+            $0 != index && lines[$0].start < lines[$0].end && lines[$0].start < line.end && line.start < lines[$0].end
+        })
     }
 
     /// The longest line of the text, for Aegisub's 40-character limit.

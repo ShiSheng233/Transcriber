@@ -55,6 +55,20 @@ struct TermVariantsTests {
         #expect(Self.spellings(group) == ["ｱﾘｽ": 1, "アリス": 0])
     }
 
+    @Test func unifyingPreservesSeparatorsOutsideKatakanaNames() {
+        let lines = ["アリス・東京", "ｱﾘｽ"]
+        let group = TermVariants.groups(in: lines).first
+        #expect(Self.spellings(group) == ["アリス": 1, "ｱﾘｽ": 1])
+        let unified = TermVariants.unifying(lines, to: [TermVariants.fold("アリス"): "アリス"])
+        #expect(unified == ["アリス・東京", "アリス"])
+    }
+
+    @Test func unifyingKeepsLongerAutomaticallyDetectedTermsIntact() {
+        let lines = ["ナナミちゃん", "ナナミチャン", "ナナミ", "ななみ"]
+        let unified = TermVariants.unifying(lines, to: [TermVariants.fold("ナナミ"): "ななみ"])
+        #expect(unified == ["ナナミちゃん", "ナナミチャン", "ななみ", "ななみ"])
+    }
+
     @Test func unifiesOnlyWholeRuns() {
         let key = TermVariants.fold("ナナミ")
         let unified = TermVariants.unifying(["ななみ、待って", "かななみは別", "ﾅﾅﾐちゃん"], to: [key: "ナナミ"])

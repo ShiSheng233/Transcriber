@@ -25,6 +25,27 @@ struct TimingPostProcessingTests {
         #expect(result.lines == [line(0, 1), line(1, 2.3), line(4.8, 6.3)])
     }
 
+    @Test func paddingStopsAtTheLatestEndEvenWithNestedLines() {
+        let lines = [line(0, 2), line(1, 1.5), line(2.1, 3)]
+        let result = TimingPostProcessing.processed([2], in: lines, settings: settings(leadIn: 200))
+        #expect(result.lines == [line(0, 2), line(1, 1.5), line(2, 3)])
+    }
+
+    @Test func leadOutStopsAtTheImportLimit() {
+        let limit = AudioTime.maximumSubtitleTime
+        let line = TimedText(start: limit - AudioTime(seconds: 1), end: limit - AudioTime(milliseconds: 50), text: "last")
+        let padded = TimingPostProcessing.processed([], in: [line], settings: settings(leadOut: 300))
+        #expect(padded.lines[0].end == limit)
+    }
+
+    @Test func overlapBiasKeepsTheSameEdgeAsForAGap() {
+        let lines = [line(0, 1.2), line(1, 2)]
+        let keepEnd = TimingPostProcessing.processed([], in: lines, settings: settings(adjacent: 300, bias: 0))
+        let keepStart = TimingPostProcessing.processed([], in: lines, settings: settings(adjacent: 300, bias: 1))
+        #expect(keepEnd.lines == [line(0, 1.2), line(1.2, 2)])
+        #expect(keepStart.lines == [line(0, 1), line(1, 2)])
+    }
+
     @Test func closesSmallGapsAndOverlapsAtTheBias() {
         let lines = [line(0, 1), line(1.2, 2), line(1.9, 3), line(5, 6)]
         let result = TimingPostProcessing.processed([], in: lines, settings: settings(adjacent: 300))

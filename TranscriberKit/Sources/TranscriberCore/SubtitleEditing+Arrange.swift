@@ -2,7 +2,7 @@ extension SubtitleEditing {
     /// Aegisub "Join (keep first)": the selected lines become one spanning
     /// them all, with the first line's text. Needs two or more lines.
     public static func mergeKeepingFirstText(_ indices: [Int], in lines: [TimedText]) -> Outcome {
-        let chosen = indices.filter(lines.indices.contains).sorted()
+        let chosen = Set(indices.filter(lines.indices.contains)).sorted()
         guard chosen.count >= 2, let first = chosen.first else {
             return Outcome(lines: lines, selection: chosen)
         }
@@ -16,7 +16,7 @@ extension SubtitleEditing {
     /// order, so this is what fixes a translation that landed on the wrong
     /// line. Exactly two lines.
     public static func swapTexts(_ indices: [Int], in lines: [TimedText]) -> Outcome {
-        let chosen = indices.filter(lines.indices.contains).sorted()
+        let chosen = Set(indices.filter(lines.indices.contains)).sorted()
         guard chosen.count == 2 else {
             return Outcome(lines: lines, selection: chosen)
         }

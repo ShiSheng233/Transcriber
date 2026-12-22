@@ -133,6 +133,44 @@ struct ModelCatalogTests {
         #expect(catalog.problems.map { $0.configurationURL.deletingLastPathComponent().lastPathComponent } == ["broken", "whisper-without-task"])
     }
 
+    @Test func distinguishesAnEmptyFolderFromMissingAndUnreadableFiles() throws {
+        let folder = try makeModelsFolder([:])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Data().write(to: folder.appendingPathComponent("README"))
+        #expect(ModelCatalog.scan(folder).problems.isEmpty)
+
+        let badFile = folder.appendingPathComponent("bad/model.json", isDirectory: true)
+        try FileManager.default.createDirectory(at: badFile, withIntermediateDirectories: true)
+        #expect(ModelCatalog.scan(folder).problems.map(\.configurationURL.standardizedFileURL.path) == [badFile.standardizedFileURL.path])
+        try FileManager.default.removeItem(at: folder)
+        #expect(ModelCatalog.scan(folder).problems.map(\.configurationURL) == [folder])
+    }
+
+    @Test func duplicateIDsDoNotCreateUnselectableModels() throws {
+        let configuration = #"{"id":"same","name":"Test","language":"ja","task":"transcribe","llm_mode":"translate"}"#
+        let folder = try makeModelsFolder(["a": configuration, "b": configuration])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let catalog = ModelCatalog.scan(folder)
+        #expect(catalog.models.map { $0.directory.lastPathComponent } == ["a"])
+        #expect(catalog.problems.map { $0.configurationURL.deletingLastPathComponent().lastPathComponent } == ["b"])
+    }
+
+    @Test(arguments: [
+        #""decoding":{"temperatures":[]}"#, #""decoding":{"best_of":0}"#,
+        #""decoding":{"max_new_tokens":-1}"#, #""decoding":{"max_initial_timestamp":1e40}"#,
+        #""chunking":{"target_chunk_duration_s":0}"#, #""chunking":{"split_window_factor":2}"#,
+        #""vad":{"max_speech_duration_s":1e40}"#, #""merge":{"max_gap_ms":9223372036854775807}"#,
+        #""segmentation":{"leading_silence_ms":-1}"#,
+    ])
+    func unsafeParametersAreReportedBeforeInference(field: String) throws {
+        let required = #""id":"test","name":"Test","language":"ja","task":"transcribe","llm_mode":"translate""#
+        let folder = try makeModelsFolder(["bad": "{\(required),\(field)}", "good": "{\(required)}"])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let catalog = ModelCatalog.scan(folder)
+        #expect(catalog.models.map { $0.directory.lastPathComponent } == ["good"])
+        #expect(catalog.problems.map { $0.configurationURL.deletingLastPathComponent().lastPathComponent } == ["bad"])
+    }
+
     @Test func theRepositoryConfigurationsAreValid() throws {
         let configurations = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
