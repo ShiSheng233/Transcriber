@@ -77,20 +77,26 @@ final class WaveformViewModel {
         isLoading = true
         // One decode makes both when the spectrogram is shown and neither is cached.
         let includesSpectrogram = showsSpectrogram
-        loadTask = Task { [loader] in
-            let result = await Task.detached(priority: .utility) { () -> (Waveform, [SpeechSpan])? in
-                guard let waveform = try? await loader.waveform(for: url, includingSpectrogram: includesSpectrogram) else { return nil }
-                return (waveform, waveform.soundSpans())
-            }.value
-            guard !Task.isCancelled, loadedURL == url else { return }
-            isLoading = false
-            if let (waveform, spans) = result {
-                self.waveform = waveform
-                soundSpans = spans
-                loadSpectrogramIfShown()
-            } else {
-                loadFailureMessage = Self.failureMessage(for: url)
-            }
+        // Keep the task that actually decodes. Cancelling a task waiting on
+        // a detached child would leave that decode blocking the next file.
+        loadTask = Task.detached(priority: .utility) { [weak self, loader] in
+            guard !Task.isCancelled else { return }
+            let waveform = try? await loader.waveform(for: url, includingSpectrogram: includesSpectrogram)
+            guard !Task.isCancelled else { return }
+            let spans = waveform?.soundSpans() ?? []
+            await self?.finishLoading(waveform, spans: spans, for: url)
+        }
+    }
+
+    private func finishLoading(_ waveform: Waveform?, spans: [SpeechSpan], for url: URL) {
+        guard !Task.isCancelled, loadedURL == url else { return }
+        isLoading = false
+        if let waveform {
+            self.waveform = waveform
+            soundSpans = spans
+            loadSpectrogramIfShown()
+        } else {
+            loadFailureMessage = Self.failureMessage(for: url)
         }
     }
 
@@ -190,7 +196,7 @@ final class WaveformViewModel {
     /// Centers a line that is off screen.
     func reveal(_ line: TimedText, width: Double) {
         let visibleEnd = time(atX: width)
-        guard line.end < visibleStart || line.start > visibleEnd else { return }
+        guard line.end <= visibleStart || line.start >= visibleEnd else { return }
         let middle = line.start + AudioTime(samples: (line.end - line.start).samples / 2)
         scroll(to: middle - AudioTime(seconds: width / 2 / pointsPerSecond), width: width)
     }

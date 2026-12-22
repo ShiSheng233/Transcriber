@@ -87,6 +87,9 @@ final class WaveformView: NSView {
         retryButton.isHidden = true
         retryButton.translatesAutoresizingMaskIntoConstraints = false
         addSubview(retryButton)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel(String(localized: "Waveform"))
         // Just below the middle of the area under the ruler, where the message sits above.
         NSLayoutConstraint.activate([
             retryButton.centerXAnchor.constraint(equalTo: centerXAnchor),
@@ -206,7 +209,7 @@ final class WaveformView: NSView {
 
         for (index, line) in lines.enumerated() where line.end >= waveform.visibleStart && line.start <= visibleEnd && index != active {
             let rect = self.rect(of: line, in: body)
-            (selected.contains(index) ? accent.withAlphaComponent(0.12) : NSColor.quaternaryLabelColor.withAlphaComponent(0.25)).setFill()
+            (selected.contains(index) ? accent.withAlphaComponent(0.12) : NSColor.quaternarySystemFill).setFill()
             rect.fill()
             NSColor.separatorColor.setFill()
             NSRect(x: rect.minX, y: rect.minY, width: 1, height: rect.height).fill()
@@ -379,6 +382,13 @@ final class WaveformView: NSView {
         return point.x > startX && point.x < endX ? (index, nil) : nil
     }
 
+    /// The topmost line at `point`, below the ruler.
+    private func lineIndex(at point: NSPoint) -> Int? {
+        guard point.y > Metrics.rulerHeight else { return nil }
+        let time = waveform.time(atX: Double(point.x))
+        return editor.displayedLines.lastIndex { time >= $0.start && time < $0.end }
+    }
+
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         switch hit(at: point) {
@@ -395,9 +405,7 @@ final class WaveformView: NSView {
         window?.makeFirstResponder(self)
         let point = convert(event.locationInWindow, from: nil)
         let time = waveform.time(atX: Double(point.x))
-        let lineUnderPointer = point.y > Metrics.rulerHeight
-            ? editor.displayedLines.indices.last { time >= editor.displayedLines[$0].start && time < editor.displayedLines[$0].end }
-            : nil
+        let lineUnderPointer = lineIndex(at: point)
         let isOnLabelStrip = point.y > Metrics.rulerHeight && point.y <= Metrics.rulerHeight + Metrics.labelStripHeight
         if let index = lineUnderPointer, index != editor.activeIndex, isOnLabelStrip || event.clickCount == 2 {
             onSelectLine(index)
@@ -468,6 +476,11 @@ final class WaveformView: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        // The menu acts on the selection: a click on another line selects it first.
+        let point = convert(event.locationInWindow, from: nil)
+        if let index = lineIndex(at: point), !editor.selection.contains(index) {
+            onSelectLine(index)
+        }
         NSMenu.popUpContextMenu(SubtitleEditorMenu.make(), with: event, for: self)
     }
 

@@ -139,6 +139,29 @@ struct WaveformViewModelTests {
         #expect(waveform.visibleStart == AudioTime(seconds: 1))
     }
 
+    @Test func revealCentersLinesTouchingTheOutsideOfTheViewport() async throws {
+        try audio.writeTone(seconds: 1, between: 0.5)
+        waveform.show(audio.url)
+        try await waitUntilLoaded()
+        waveform.reveal(TestLines.line(1_000, 1_500, "after"), width: 100)
+        #expect(waveform.visibleStart == AudioTime(milliseconds: 750))
+        waveform.reveal(TestLines.line(250, 750, "before"), width: 100)
+        #expect(waveform.visibleStart == .zero)
+    }
+
+    @Test func switchingFilesWhileLoadingOnlyPublishesTheNewMedia() async throws {
+        let first = TestAudioFile()
+        try first.writeTone(seconds: 1, between: 0.5)
+        try audio.writeTone(seconds: 2, between: 0.5)
+        waveform.setShowsSpectrogram(true)
+        waveform.show(first.url)
+        waveform.show(audio.url)
+        try await waitUntilSpectrogramLoaded()
+        #expect(waveform.duration == AudioTime(seconds: 3))
+        #expect(waveform.spectrogram?.duration == waveform.duration)
+        #expect(waveform.loadFailureMessage == nil)
+    }
+
     @Test func zoomKeepsTheAnchorInPlaceWithinItsLimits() async throws {
         try audio.writeTone(seconds: 1, between: 0.5)
         waveform.show(audio.url)
