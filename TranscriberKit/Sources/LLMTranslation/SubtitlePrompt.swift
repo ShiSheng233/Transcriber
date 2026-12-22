@@ -321,3 +321,22 @@ enum SubtitlePrompt {
         }
     }
 }
+
+// A loose server can send a bad line alongside good ones. Advance past each
+// element before decoding it so only the unusable ids need another request.
+extension SubtitlePrompt.Reply {
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        var items = try fields.nestedUnkeyedContainer(forKey: .lines)
+        var lines: [Line] = []
+        while !items.isAtEnd {
+            let item = try items.superDecoder()
+            if let line = try? Line(from: item) { lines.append(line) }
+        }
+        self.init(
+            lines: lines,
+            batchSummary: try? fields.decode(String.self, forKey: .batchSummary),
+            sceneSummary: try? fields.decode(String.self, forKey: .sceneSummary)
+        )
+    }
+}

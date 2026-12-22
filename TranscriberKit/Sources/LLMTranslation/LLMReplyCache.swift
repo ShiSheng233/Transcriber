@@ -4,7 +4,7 @@ import Foundation
 /// Complete language-model replies on disk, so a run that was stopped, failed
 /// part way or is started again does not pay for batches it already has.
 ///
-/// A reply is found by what was asked: model, instructions, and the lines
+/// A reply is found by endpoint, model, temperature, instructions and lines
 /// with their context, as text and times (a line moved in time may now read
 /// differently). Not by what depends on earlier replies (the running
 /// summaries, the context lines' answers), so a resumed run reuses a batch
@@ -31,33 +31,41 @@ public struct LLMReplyCache: Sendable {
     }
 
     struct Key: Encodable {
+        let endpoint: URL?
+        let temperature: Double
         let model: String
         let instructions: String
         let request: String
     }
 
     func reply(for key: Key) -> Data? {
-        try? Data(contentsOf: fileURL(for: key))
+        guard let file = fileURL(for: key) else { return nil }
+        return try? Data(contentsOf: file)
     }
 
     func store(_ reply: Data, for key: Key) {
-        try? reply.write(to: fileURL(for: key), options: .atomic)
+        guard let file = fileURL(for: key) else { return }
+        try? reply.write(to: file, options: .atomic)
     }
 
-    private func fileURL(for key: Key) -> URL {
+    private func fileURL(for key: Key) -> URL? {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        let digest = SHA256.hash(data: (try? encoder.encode(key)) ?? Data())
+        guard let encoded = try? encoder.encode(key) else { return nil }
+        let digest = SHA256.hash(data: encoded)
         let name = digest.map { String(format: "%02x", $0) }.joined()
         return directory.appendingPathComponent(name).appendingPathExtension("json")
     }
 
     private static func deleteReplies(in directory: URL, olderThan cutoff: Date) {
         let fileManager = FileManager.default
-        let files = (try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        for file in files {
-            let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-            if let modified, modified < cutoff {
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey]
+        let files = (try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys))) ?? []
+        for file in files where file.pathExtension == "json" {
+            let name = file.deletingPathExtension().lastPathComponent
+            guard name.utf8.count == SHA256Digest.byteCount * 2, name.allSatisfy(\.isHexDigit),
+                  let values = try? file.resourceValues(forKeys: keys), values.isRegularFile == true else { continue }
+            if let modified = values.contentModificationDate, modified < cutoff {
                 try? fileManager.removeItem(at: file)
             }
         }

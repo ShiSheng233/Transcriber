@@ -39,10 +39,12 @@ public struct SubtitleRefiner: Sendable {
         public static func forModel(_ model: RecognitionModel?, targetLanguage: String) -> Job {
             guard let model else { return .translateSubtitles(targetLanguage: targetLanguage) }
             if model.llmMode == .polish { return .polishChinese }
-            if let cohere = model.cohereTranscribe2, cohere.languageCode != "ja" {
-                return .translateSubtitles(targetLanguage: targetLanguage)
+            let isJapaneseTranscript = switch model.decoding {
+            case .whisper(let settings): settings.task == .transcribe && settings.languageCode == "ja"
+            case .qwen3ASR(let settings): settings.languageCode == "ja"
+            case .cohereTranscribe2(let settings): settings.languageCode == "ja"
             }
-            return .translate(targetLanguage: targetLanguage)
+            return isJapaneseTranscript ? .translate(targetLanguage: targetLanguage) : .translateSubtitles(targetLanguage: targetLanguage)
         }
     }
 
@@ -76,6 +78,9 @@ public struct SubtitleRefiner: Sendable {
     private let cache: LLMReplyCache?
 
     public init(client: any StructuredChatCompleting, configuration: Configuration, cache: LLMReplyCache? = nil) {
+        var configuration = configuration
+        configuration.contextLineCount = max(configuration.contextLineCount, 0)
+        configuration.earlierBatchSummaryCount = max(configuration.earlierBatchSummaryCount, 0)
         self.client = client
         self.configuration = configuration
         self.cache = cache
@@ -127,6 +132,7 @@ public struct SubtitleRefiner: Sendable {
         reusesCachedReplies: Bool = true,
         progress: @escaping @Sendable (BatchProgress) -> Void = { _ in }
     ) async throws -> Result {
+        try Task.checkCancellation()
         let selected = lineIndices.map { Set($0.filter(segments.indices.contains)).sorted() } ?? Array(segments.indices)
         let promptJob: SubtitlePrompt.Job = switch job {
         case .polishChinese: .polishChinese
@@ -160,6 +166,7 @@ public struct SubtitleRefiner: Sendable {
         var correctedSources: [Int: String] = [:]
         var droppedLines = Set<Int>()
         var failures: [any Error] = []
+        var repairFailure: String?
         var reusedCount = 0
         try await withThrowingTaskGroup(of: [BatchOutcome].self) { group in
             var nextScene = 0
@@ -179,6 +186,7 @@ public struct SubtitleRefiner: Sendable {
                         correctedSources.merge(answer.sources) { _, new in new }
                         droppedLines.formUnion(answer.dropped)
                         reusedCount += outcome.wasCached ? 1 : 0
+                        if repairFailure == nil { repairFailure = answer.repairFailure }
                     case .failure(let error):
                         failures.append(error)
                     }
@@ -188,6 +196,7 @@ public struct SubtitleRefiner: Sendable {
                 }
             }
         }
+        try Task.checkCancellation()
         if failures.count == plan.batchCount, let error = failures.first {
             throw error  // nothing came back: the run failed
         }
@@ -205,7 +214,7 @@ public struct SubtitleRefiner: Sendable {
             failedBatchCount: failures.count,
             batchCount: plan.batchCount,
             reusedBatchCount: reusedCount,
-            firstFailure: failures.first?.localizedDescription
+            firstFailure: failures.first?.localizedDescription ?? repairFailure
         )
     }
 
@@ -248,6 +257,7 @@ public struct SubtitleRefiner: Sendable {
 
         func report(_ batch: [Int], lines: [Int: String], dropped: Set<Int> = [], preview: Bool = false) {
             completed.withLock { count in
+                guard !Task.isCancelled else { return }
                 if !preview { count += 1 }
                 progress(BatchProgress(completed: count, total: total, isPreview: preview, batchIndices: batch, lines: lines, droppedLines: dropped))
             }
@@ -263,6 +273,7 @@ public struct SubtitleRefiner: Sendable {
         var dropped: Set<Int> = []
         var batchSummary: String?
         var sceneSummary: String?
+        var repairFailure: String?
 
         var count: Int { lines.count + dropped.count }
     }
@@ -295,13 +306,14 @@ public struct SubtitleRefiner: Sendable {
                         isDoubtful: segments[$0].confidence?.isDoubtful ?? false
                     )
                 },
-                contextBefore: contextLines(max(0, first - configuration.contextLineCount)..<first),
-                contextAfter: contextLines((last + 1)..<min(last + 1 + configuration.contextLineCount, segments.count)),
+                contextBefore: contextLines((0..<first).suffix(configuration.contextLineCount)),
+                contextAfter: contextLines(((last + 1)..<segments.count).prefix(configuration.contextLineCount)),
                 sceneSoFar: sceneSummary,
                 earlierBatches: Array(batchSummaries.suffix(configuration.earlierBatchSummaryCount))
             )
             do {
                 let (answer, wasCached) = try await requestLines(request, context: context)
+                try Task.checkCancellation()
                 written.merge(answer.lines) { _, new in new }
                 if let summary = answer.batchSummary?.pythonStripped, !summary.isEmpty {
                     batchSummaries.append(summary)
@@ -311,6 +323,8 @@ public struct SubtitleRefiner: Sendable {
                 }
                 outcomes.append(BatchOutcome(result: .success(answer), wasCached: wasCached))
                 context.report(batch, lines: answer.lines, dropped: answer.dropped)
+            } catch where Task.isCancelled {
+                throw CancellationError()
             } catch let error where Self.endsTheRun(error) {
                 throw error
             } catch {
@@ -325,6 +339,7 @@ public struct SubtitleRefiner: Sendable {
     private static func endsTheRun(_ error: any Error) -> Bool {
         switch error {
         case is CancellationError, LLMServiceError.invalidAPIKey, LLMServiceError.insufficientCredits: true
+        case let error as URLError: error.code == .badURL || error.code == .unsupportedURL
         default: false
         }
     }
@@ -345,7 +360,9 @@ public struct SubtitleRefiner: Sendable {
         func withoutOutputs(_ context: [SubtitlePrompt.ContextLine]) -> [SubtitlePrompt.ContextLine] {
             context.map { SubtitlePrompt.ContextLine(text: $0.text, start: $0.start, end: $0.end) }
         }
-        let cacheKey = try cache.map { _ in LLMReplyCache.Key(
+        let cacheKey = try (context.reusesCachedReplies ? cache : nil).map { _ in LLMReplyCache.Key(
+            endpoint: client.cacheEndpoint,
+            temperature: configuration.temperature,
             model: configuration.model,
             instructions: context.system.content,
             request: try SubtitlePrompt.userMessage(
@@ -355,7 +372,7 @@ public struct SubtitleRefiner: Sendable {
                 sortsKeys: true
             )
         ) }
-        if context.reusesCachedReplies, let cacheKey, let data = cache?.reply(for: cacheKey),
+        if let cacheKey, let data = cache?.reply(for: cacheKey),
            let reply = try? JSONDecoder().decode(SubtitlePrompt.Reply.self, from: data) {
             let answer = resolve(reply, originals: originals, context: context)
             if answer.count == originals.count { return (answer, true) }
@@ -363,6 +380,7 @@ public struct SubtitleRefiner: Sendable {
 
         var pending = request.lines
         var best = BatchAnswer()
+        var firstReply: SubtitlePrompt.Reply?
         let batch = request.lines.map(\.id)
         for attempt in 0..<2 {
             try Task.checkCancellation()
@@ -391,6 +409,7 @@ public struct SubtitleRefiner: Sendable {
                     schema: SubtitlePrompt.schema(correctsSources: context.correctsSources, marksHallucinations: configuration.marksHallucinations),
                     temperature: configuration.temperature
                 ) { delta in
+                    guard !Task.isCancelled else { return }
                     guard let delta else {
                         stream = SubtitleStream()
                         preview = BatchAnswer()
@@ -404,29 +423,46 @@ public struct SubtitleRefiner: Sendable {
                     }
                     if !updates.isEmpty { context.report(batch, lines: updates, preview: true) }
                 }
+                try Task.checkCancellation()
+            } catch where Task.isCancelled {
+                throw CancellationError()
+            } catch LLMServiceError.emptyResponse where attempt == 0 {
+                continue
             } catch where best.count > 0 && !Self.endsTheRun(error) {
+                best.repairFailure = error.localizedDescription
                 break  // Keep the usable answers from the first attempt.
             }
-            guard let reply = try? JSONDecoder().decode(SubtitlePrompt.Reply.self, from: data) else { continue }
+            let reply: SubtitlePrompt.Reply
+            do {
+                reply = try JSONDecoder().decode(SubtitlePrompt.Reply.self, from: data)
+            } catch {
+                if attempt == 0 { continue }
+                guard best.count > 0 else { throw error }
+                best.repairFailure = error.localizedDescription
+                break
+            }
             if best.count == 0 {
                 best = resolve(reply, originals: originals, context: context)
             } else {
                 for line in reply.lines { accept(line, into: &best, originals: originals, context: context) }
             }
             if best.count == originals.count {
+                try Task.checkCancellation()
                 if let cacheKey, let cache {
-                    if attempt == 0 {
-                        cache.store(data, for: cacheKey)
-                    } else {
-                        let lines = batch.map { id in
-                            SubtitlePrompt.Reply.Line(id: id, text: best.lines[id] ?? "", source: best.sources[id], drop: best.dropped.contains(id))
-                        }
-                        let merged = SubtitlePrompt.Reply(lines: lines, batchSummary: best.batchSummary, sceneSummary: best.sceneSummary)
+                    if let firstReply {
+                        // Replay the raw lines in acceptance order. Saving cleaned
+                        // text would strip a second timestamp on the next run.
+                        let merged = SubtitlePrompt.Reply(
+                            lines: firstReply.lines + reply.lines, batchSummary: best.batchSummary, sceneSummary: best.sceneSummary
+                        )
                         cache.store(try JSONEncoder().encode(merged), for: cacheKey)
+                    } else {
+                        cache.store(data, for: cacheKey)
                     }
                 }
                 break
             }
+            if attempt == 0, cacheKey != nil, best.count > 0 { firstReply = reply }
             pending.removeAll { best.lines[$0.id] != nil || best.dropped.contains($0.id) }
         }
         return (best, false)

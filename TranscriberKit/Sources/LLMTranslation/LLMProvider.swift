@@ -51,6 +51,24 @@ public enum LLMProvider: String, CaseIterable, Hashable, Sendable, Codable {
         }
     }
 
+    /// An API root to which the client can append /models and /chat/completions.
+    public static func isValidBaseURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              let host = url.host(percentEncoded: false), !host.isEmpty, !host.contains(where: \.isWhitespace),
+              url.user() == nil, url.password() == nil, url.fragment() == nil else { return false }
+        return url.port.map { (1...65535).contains($0) } ?? true
+    }
+
+    /// Only an explicit LLM_API_KEY may be sent to an arbitrary CLI endpoint.
+    package static func apiKey(for url: URL, environment: [String: String]) -> String {
+        if let key = environment["LLM_API_KEY"], !key.isEmpty { return key }
+        guard isValidBaseURL(url), url.scheme?.lowercased() == "https", (url.port ?? 443) == 443 else { return "" }
+        let host = url.host()?.lowercased()
+        if host == openRouter.baseURL?.host() { return environment["OPENROUTER_API_KEY"] ?? "" }
+        if host == openAI.baseURL?.host() { return environment["OPENAI_API_KEY"] ?? "" }
+        return ""
+    }
+
     /// The preset whose base URL this is, or `.custom`.
     public static func matching(_ url: URL) -> LLMProvider {
         allCases.first { $0.baseURL == url } ?? .custom

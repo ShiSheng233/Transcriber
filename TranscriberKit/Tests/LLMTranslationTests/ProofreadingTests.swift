@@ -11,6 +11,33 @@ struct ProofreadingTests {
         TimedText(start: AudioTime(seconds: 4), end: AudioTime(seconds: 5), text: "ゆいちゃんと遊ぶ"),
     ]
 
+    @Test func onlyJapaneseTranscriptsGetJapaneseProofreadingInstructions() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let configurations = [
+            "english": #""language":"en","task":"transcribe""#,
+            "qwen": #""language":"fr","files":{"qwen3_asr":"weights"}"#,
+            "translated": #""language":"ja","task":"translate""#,
+            "japanese": #""language":"ja","task":"transcribe""#,
+        ]
+        for (id, settings) in configurations {
+            let folder = directory.appendingPathComponent(id)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let json = #"{"id":"\#(id)","name":"test","llm_mode":"translate",\#(settings)}"#
+            try Data(json.utf8).write(to: folder.appendingPathComponent(ModelCatalog.configurationFileName))
+        }
+        let catalog = ModelCatalog.scan(directory)
+        for id in configurations.keys {
+            let model = try #require(catalog.model(withID: id))
+            let job = SubtitleRefiner.Job.forModel(model, targetLanguage: "Chinese")
+            switch job {
+            case .translate: #expect(id == "japanese")
+            case .translateSubtitles: #expect(id != "japanese")
+            default: Issue.record("Expected a translation for \(id)")
+            }
+        }
+    }
+
     @Test func asksOnlyForMishearingsAndKeepsOtherLinesAsContext() async throws {
         let model = StubModel { lines, _ in lines.map { ($0.id, $0.text.replacingOccurrences(of: "ゆい", with: "結衣")) } }
         let result = try await SubtitleRefiner(client: model, configuration: SubtitleRefiner.Configuration(model: "test/model"))

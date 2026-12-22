@@ -123,6 +123,69 @@ struct SubtitleRefinerTests {
         #expect(result.segments.map(\.text) == ["你好", "再见\n保重", "谢谢你，不用客气", "東京"])
     }
 
+    @Test func cancellationDuringTheFinalReplyDoesNotPublishOrCacheIt() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = LLMReplyCache(directory: directory)
+        let model = StubModel { lines, attempt in
+            if attempt == 1 { withUnsafeCurrentTask { $0?.cancel() } }
+            return lines.map { ($0.id, "response \(attempt)") }
+        }
+        let refiner = SubtitleRefiner(client: model, configuration: Self.configuration(batchSize: 1), cache: cache)
+        let progress = Mutex<[SubtitleRefiner.BatchProgress]>([])
+        await #expect(throws: CancellationError.self) {
+            try await refiner.refine(Self.segments(1), job: .polishChinese) { batch in progress.withLock { $0.append(batch) } }
+        }
+        #expect(progress.withLock { $0.isEmpty })
+        let resumed = try await refiner.refine(Self.segments(1), job: .polishChinese)
+        #expect(resumed.answeredLines == [0: "response 2"])
+        #expect(resumed.reusedBatchCount == 0)
+    }
+
+    @Test func replayOfRepairedLinesCleansTextOnlyOnceAndSurvivesAnEditorRequest() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = StubModel { lines, attempt in
+            if attempt == 1 { return [(0, "[0:00.0] 10:30 meeting")] }
+            return lines.map { ($0.id, "response \(attempt)") }
+        }
+        let refiner = SubtitleRefiner(client: model, configuration: Self.configuration(batchSize: 2), cache: LLMReplyCache(directory: directory))
+        let input = Self.segments(2)
+        let first = try await refiner.refine(input, job: .polishChinese)
+        #expect(first.answeredLines == [0: "10:30 meeting", 1: "response 2"])
+        let replay = try await refiner.refine(input, job: .polishChinese)
+        #expect(replay.answeredLines == first.answeredLines && replay.reusedBatchCount == 1)
+        let editor = try await refiner.refine(input, job: .polishChinese, reusesCachedReplies: false)
+        #expect(editor.answeredLines[0] == "response 3")
+        let resumed = try await refiner.refine(input, job: .polishChinese)
+        #expect(resumed.answeredLines == first.answeredLines)
+    }
+
+    @Test func cleanupOnlyDeletesExpiredReplyFiles() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let folder = directory.appendingPathComponent(String(repeating: "a", count: 64) + ".json")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let unrelated = directory.appendingPathComponent("notes.json")
+        let reply = directory.appendingPathComponent(String(repeating: "b", count: 64) + ".json")
+        for file in [unrelated, reply] { try Data("saved".utf8).write(to: file) }
+        for file in [folder, unrelated, reply] {
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: file.path)
+        }
+        _ = LLMReplyCache(directory: directory)
+        #expect(FileManager.default.fileExists(atPath: folder.path))
+        #expect(try String(contentsOf: unrelated, encoding: .utf8) == "saved")
+        #expect(!FileManager.default.fileExists(atPath: reply.path))
+    }
+
+    @Test func invalidContextLengthsCannotCreateInvalidRanges() async throws {
+        var configuration = Self.configuration(batchSize: 1, context: -1)
+        configuration.earlierBatchSummaryCount = -1
+        let model = StubModel { lines, _ in lines.map { ($0.id, "done") } }
+        let result = try await SubtitleRefiner(client: model, configuration: configuration).refine(Self.segments(2), job: .polishChinese)
+        #expect(result.answeredLines == [0: "done", 1: "done"])
+    }
+
     @Test func glossaryReachesTheInstructions() async throws {
         let model = StubModel { lines, _ in lines }
         var settings = LLMSettings.defaults

@@ -10,6 +10,7 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
         let status: Int
         let body: String
         var contentType = "application/json"
+        var networkError: URLError.Code?
     }
 
     static let state = Mutex<(responses: [Response], requests: [URLRequest])>(([], []))
@@ -34,6 +35,10 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
         let response = Self.state.withLock { state -> Response in
             state.requests.append(recorded)
             return state.responses.isEmpty ? Response(status: 500, body: "{}") : state.responses.removeFirst()
+        }
+        if let error = response.networkError {
+            client?.urlProtocol(self, didFailWithError: URLError(error))
+            return
         }
         let http = HTTPURLResponse(url: request.url!, statusCode: response.status, httpVersion: nil, headerFields: ["Content-Type": response.contentType])!
         client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
@@ -63,14 +68,47 @@ struct ChatCompletionsClientTests {
         }
     }
 
-    private func complete(_ client: ChatCompletionsClient) async throws -> Data {
+    private func complete(_ client: ChatCompletionsClient, model: String = "test/model") async throws -> Data {
         try await client.completeJSON(
-            model: "test/model",
+            model: model,
             messages: [ChatMessage(role: .user, content: "hi")],
             schemaName: SubtitlePrompt.schemaName,
             schema: SubtitlePrompt.schema(),
             temperature: 0.3
         )
+    }
+
+    @Test func onlyUsesProviderEnvironmentKeysAtTheirOwnSecureOrigin() {
+        var environment = ["OPENROUTER_API_KEY": "router", "OPENAI_API_KEY": "openai"]
+        #expect(LLMProvider.apiKey(for: LLMProvider.openRouter.baseURL!, environment: environment) == "router")
+        #expect(LLMProvider.apiKey(for: LLMProvider.openAI.baseURL!, environment: environment) == "openai")
+        for address in ["http://localhost:11434/v1", "https://notopenrouter.ai/v1", "https://api.openai.com.example/v1",
+                        "http://api.openai.com/v1", "https://api.openai.com:8443/v1", "https://openrouter.ai@example.com/v1"] {
+            #expect(LLMProvider.apiKey(for: URL(string: address)!, environment: environment).isEmpty)
+        }
+        environment["LLM_API_KEY"] = "explicit"
+        #expect(LLMProvider.apiKey(for: LLMProvider.ollama.baseURL!, environment: environment) == "explicit")
+        #expect(LLMProvider.apiKey(for: LLMProvider.openAI.baseURL!, environment: environment) == "explicit")
+    }
+
+    @Test func rejectsInvalidEndpointsAndMalformedKeysBeforeSending() async {
+        for address in ["file:///tmp/llm", "https://user@example.com/v1", "https://example.com:65536/v1", "https://example.com/#fragment"] {
+            let invalid = client([], baseURL: URL(string: address)!)
+            await #expect(throws: URLError.self) { try await complete(invalid) }
+            await #expect(throws: URLError.self) { try await invalid.models() }
+            #expect(MockURLProtocol.state.withLock { $0.requests.isEmpty })
+        }
+        for key in ["  ", "https://example.com", "one\r\ntwo"] {
+            let invalid = client([], apiKey: key)
+            await #expect(throws: LLMServiceError.invalidAPIKey) { try await complete(invalid) }
+            #expect(MockURLProtocol.state.withLock { $0.requests.isEmpty })
+        }
+    }
+
+    @Test func anUnrelatedDomainCanListModelsWithoutOpenRouterMetadata() async throws {
+        let service = client([.init(status: 200, body: #"{"data":[{"id":"local"}]}"#)],
+                             baseURL: URL(string: "https://notopenrouter.ai/v1")!, apiKey: "")
+        #expect(try await service.models().map(\.id) == ["local"])
     }
 
     @Test func sendsStructuredOutputRequestAndReturnsContent() async throws {
@@ -140,6 +178,115 @@ struct ChatCompletionsClientTests {
         await #expect(throws: LLMServiceError.self) {
             try await complete(client([.init(status: 200, body: stream, contentType: "text/event-stream")]))
         }
+    }
+
+    @Test func preservesTheServerDiagnosticWhenChangingFormatsDoesNotHelp() async {
+        let rejection = MockURLProtocol.Response(status: 400, body: #"{"error":{"message":"context length exceeded"}}"#)
+        let service = client([rejection, rejection, rejection])
+        await #expect(throws: LLMServiceError.requestFailed(status: 400, message: "context length exceeded")) {
+            try await complete(service)
+        }
+    }
+
+    @Test func oneEmptyCompletionCanBeRepaired() async throws {
+        let service = client([
+            .init(status: 200, body: #"{"choices":[]}"#),
+            .init(status: 200, body: #"{"choices":[{"message":{"content":"{\"lines\":[{\"id\":0,\"text\":\"valid\"}]}"}}]}"#),
+        ])
+        let input = [TimedText(start: .zero, end: AudioTime(seconds: 1), text: "a")]
+        let result = try await SubtitleRefiner(client: service, configuration: .init(model: "test")).refine(input, job: .polishChinese)
+        #expect(result.answeredLines == [0: "valid"])
+        #expect(MockURLProtocol.state.withLock { $0.requests.count } == 2)
+    }
+
+    @Test func retriesBothTransportAndServiceTimeouts() async throws {
+        let service = client([
+            .init(status: 0, body: "", networkError: .timedOut),
+            .init(status: 408, body: "Request timed out"),
+            .init(status: 200, body: #"{"choices":[{"message":{"content":"{}"}}]}"#),
+        ])
+        #expect(try await complete(service) == Data("{}".utf8))
+        #expect(MockURLProtocol.state.withLock { $0.requests.count } == 3)
+    }
+
+    @Test func mapsErrorsInsideSuccessfulHTTPResponses() async throws {
+        let service = client([
+            .init(status: 200, body: #"data: {"error":{"message":"wait","code":429}}"# + "\n\n", contentType: "text/event-stream"),
+            .init(status: 200, body: #"{"error":{"message":"rejected","code":"invalid_api_key"}}"#),
+            .init(status: 200, body: #"{"error":{"message":"empty","code":402}}"#),
+        ])
+        await #expect(throws: LLMServiceError.invalidAPIKey) { try await complete(service) }
+        await #expect(throws: LLMServiceError.insufficientCredits) { try await service.models() }
+        #expect(MockURLProtocol.state.withLock { $0.requests.count } == 3)
+    }
+
+    @Test func doesNotRetryExhaustedCreditsAsARateLimit() async {
+        let service = client([.init(status: 429, body: #"{"error":{"message":"billing","type":"insufficient_quota"}}"#)])
+        await #expect(throws: LLMServiceError.insufficientCredits) { try await complete(service) }
+        #expect(MockURLProtocol.state.withLock { $0.requests.count } == 1)
+    }
+
+    @Test func modelFallbackDoesNotDisableSchemasForOtherModels() async throws {
+        let ok = MockURLProtocol.Response(status: 200, body: #"{"choices":[{"message":{"content":"{}"}}]}"#)
+        let service = client([.init(status: 422, body: "Unsupported JSON schema"), ok, ok])
+        _ = try await complete(service, model: "legacy")
+        _ = try await complete(service, model: "modern")
+        let last = try #require(try requestBodies().last)
+        #expect((last["response_format"] as? [String: Any])?["type"] as? String == "json_schema")
+    }
+
+    @Test func cacheDistinguishesIdenticallyNamedModelsAcrossServicesAndTemperatures() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = LLMReplyCache(directory: directory)
+        let input = [TimedText(start: .zero, end: AudioTime(seconds: 1), text: "Hello")]
+        func refine(at url: URL, temperature: Double, reply: String) async throws -> String? {
+            let body = #"{"choices":[{"message":{"content":"{\"lines\":[{\"id\":0,\"text\":\"\#(reply)\"}]}"}}]}"#
+            let service = client([.init(status: 200, body: body)], baseURL: url)
+            var configuration = SubtitleRefiner.Configuration(model: "local")
+            configuration.temperature = temperature
+            return try await SubtitleRefiner(client: service, configuration: configuration, cache: cache)
+                .refine(input, job: .polishChinese).answeredLines[0]
+        }
+        #expect(try await refine(at: LLMProvider.ollama.baseURL!, temperature: 0, reply: "A") == "A")
+        #expect(try await refine(at: LLMProvider.lmStudio.baseURL!, temperature: 0, reply: "B") == "B")
+        #expect(try await refine(at: LLMProvider.lmStudio.baseURL!, temperature: 1, reply: "C") == "C")
+        #expect(try await refine(at: LLMProvider.lmStudio.baseURL!, temperature: 1, reply: "D") == "C")
+    }
+
+    @Test func malformedLineDoesNotDiscardValidNeighbors() async throws {
+        let service = client([
+            .init(status: 200, body: #"{"choices":[{"message":{"content":"{\"lines\":[{\"id\":0,\"text\":\"first\"},{\"id\":1,\"text\":null}]}"}}]}"#),
+            .init(status: 200, body: #"{"choices":[{"message":{"content":"{\"lines\":[{\"id\":1,\"text\":\"second\"}]}"}}]}"#),
+        ])
+        let input = ["a", "b"].map { TimedText(start: .zero, end: AudioTime(seconds: 1), text: $0) }
+        let result = try await SubtitleRefiner(client: service, configuration: .init(model: "test")).refine(input, job: .polishChinese)
+        #expect(result.answeredLines == [0: "first", 1: "second"])
+        let messages = try #require(try requestBodies().last?["messages"] as? [[String: Any]])
+        let content = try #require(messages.last?["content"] as? String)
+        let payload = try #require(try JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: Any])
+        #expect((payload["lines"] as? [[String: Any]])?.compactMap { $0["id"] as? Int } == [1])
+    }
+
+    @Test func invalidJSONAfterRepairFailsTheBatch() async {
+        let invalid = MockURLProtocol.Response(status: 200, body: #"{"choices":[{"message":{"content":"truncated"}}]}"#)
+        let service = client([invalid, invalid])
+        let input = [TimedText(start: .zero, end: AudioTime(seconds: 1), text: "a")]
+        await #expect(throws: DecodingError.self) {
+            try await SubtitleRefiner(client: service, configuration: .init(model: "test")).refine(input, job: .polishChinese)
+        }
+        #expect(MockURLProtocol.state.withLock { $0.requests.count } == 2)
+    }
+
+    @Test func partialResultSurvivesRepairFailureAndReportsItsCause() async throws {
+        let service = client([
+            .init(status: 200, body: #"{"choices":[{"message":{"content":"{\"lines\":[{\"id\":0,\"text\":\"first\"}]}"}}]}"#),
+            .init(status: 404, body: "no such model"),
+        ])
+        let input = ["a", "b"].map { TimedText(start: .zero, end: AudioTime(seconds: 1), text: $0) }
+        let result = try await SubtitleRefiner(client: service, configuration: .init(model: "test")).refine(input, job: .polishChinese)
+        #expect(result.segments.map(\.text) == ["first", "b"])
+        #expect(result.firstFailure?.contains("no such model") == true)
     }
 
     @Test func retriesRateLimitsThenSucceeds() async throws {

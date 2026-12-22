@@ -23,8 +23,15 @@ public enum LLMServiceError: LocalizedError, Equatable {
 /// Something that answers a chat with JSON matching a schema. `ChatCompletionsClient`
 /// in the app, a stub in tests.
 public protocol StructuredChatCompleting: Sendable {
+    /// Model ids are local to a service. Never put credentials in this URL.
+    var cacheEndpoint: URL? { get }
+
     /// A nil delta resets an incomplete preview before a transport retry.
     func completeJSON(model: String, messages: [ChatMessage], schemaName: String, schema: [String: any Sendable], temperature: Double, onDelta: (String?) -> Void) async throws -> Data
+}
+
+extension StructuredChatCompleting {
+    public var cacheEndpoint: URL? { nil }
 }
 
 public struct ChatMessage: Sendable, Equatable {
@@ -70,12 +77,13 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
     private let session: URLSession
     private let openAI: OpenAI?
     private let retryDelays: [Duration]
-    private let workingMode = Mutex(OutputMode.jsonSchema)
+    private let workingModes = Mutex<[String: OutputMode]>([:])
     /// Longest silence between two pieces of a reply.
     static let idleTimeout: TimeInterval = 120
 
     public init(baseURL: URL, apiKey: String, session: URLSession = .shared, retryDelays: [Duration] = defaultRetryDelays) {
         self.baseURL = baseURL
+        let apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         self.apiKey = apiKey
         self.session = session
         // MacPaw's stream creates its own URLSession, ignores an injected session,
@@ -87,8 +95,21 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
         self.retryDelays = retryDelays
     }
 
+    public var cacheEndpoint: URL? { baseURL }
+
     var isOpenRouter: Bool {
-        baseURL.host()?.hasSuffix("openrouter.ai") == true
+        guard let host = baseURL.host()?.lowercased() else { return false }
+        return host == "openrouter.ai" || host.hasSuffix(".openrouter.ai")
+    }
+
+    private func validateEndpoint() throws {
+        try Task.checkCancellation()
+        guard LLMProvider.isValidBaseURL(baseURL) else { throw URLError(.badURL) }
+        let lowercased = apiKey.lowercased()
+        guard apiKey.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil,
+              !lowercased.hasPrefix("https://"), !lowercased.hasPrefix("http://") else {
+            throw LLMServiceError.invalidAPIKey
+        }
     }
 
     public func completeJSON(
@@ -99,7 +120,10 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
         temperature: Double,
         onDelta: (String?) -> Void = { _ in }
     ) async throws -> Data {
-        var mode = workingMode.withLock { $0 }
+        try validateEndpoint()
+        let provider = LLMProvider.matching(baseURL)
+        if apiKey.isEmpty && provider != .custom && provider.needsAPIKey { throw LLMServiceError.invalidAPIKey }
+        var mode = workingModes.withLock { $0[model] ?? .jsonSchema }
         while true {
             do {
                 let query = try makeQuery(model: model, messages: messages, schemaName: schemaName, schema: schema, temperature: temperature, mode: mode)
@@ -113,13 +137,12 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
                     let request = try compatibleRequest(query, requiresSchema: mode == .jsonSchema)
                     content = try await streamedContent(of: request, onDelta: onDelta)
                 }
-                workingMode.withLock { $0 = mode }
+                workingModes.withLock { $0[model] = mode }
                 return mode == .jsonSchema ? content : Self.strippingCodeFence(content)
-            } catch LLMServiceError.requestFailed(let status, _) where [400, 422].contains(status) {
-                // Most likely the output format: step down and try again.
-                guard let next = OutputMode(rawValue: mode.rawValue + 1) else {
-                    throw LLMServiceError.requestFailed(status: status, message: "the server rejected every JSON output mode")
-                }
+            } catch let error as LLMServiceError {
+                guard case .requestFailed(let status, _) = error, [400, 422].contains(status),
+                      let next = OutputMode(rawValue: mode.rawValue + 1) else { throw error }
+                // Keep the server's diagnostic if even a plain prompt fails.
                 mode = next
             }
         }
@@ -128,6 +151,7 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
     /// The models the server lists. On OpenRouter, only interactive models
     /// whose providers support structured output (no ":batch" variants).
     public func models() async throws -> [LLMModel] {
+        try validateEndpoint()
         if let openAI {
             let result = try await withRetries {
                 do { return try await openAI.models() }
@@ -139,8 +163,16 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
         }
         var request = URLRequest(url: baseURL.appendingPathComponent("models"))
         authorize(&request)
-        let data = try await send(request)
-        let list = try JSONDecoder().decode(ModelList.self, from: data)
+        let list = try await withRetries {
+            let (data, response) = try await self.session.data(for: request)
+            try Self.check(response, data: data)
+            let decoder = JSONDecoder()
+            do { return try decoder.decode(ModelList.self, from: data) }
+            catch {
+                if let envelope = try? decoder.decode(ErrorEnvelope.self, from: data) { throw envelope.error.failure() }
+                throw error
+            }
+        }
         return list.data
             .filter { !isOpenRouter || ($0.supportedParameters?.contains("structured_outputs") ?? false) }
             .filter { !$0.id.hasSuffix(":batch") }
@@ -212,18 +244,11 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
         return Data(text[text.index(after: start)..<end.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines).utf8)
     }
 
-    private func send(_ request: URLRequest) async throws -> Data {
-        try await withRetries {
-            let (data, response) = try await self.session.data(for: request)
-            try Self.check(response, data: data)
-            return data
-        }
-    }
-
     private static func stream(_ query: ChatQuery, using client: OpenAI, onDelta: (String?) -> Void) async throws -> Data {
         var content = Data()
         do {
             for try await chunk in client.chatsStream(query: query) {
+                try Task.checkCancellation()
                 guard let text = chunk.choices.first?.delta.content, !text.isEmpty else { continue }
                 content.append(contentsOf: text.utf8)
                 onDelta(text)
@@ -242,14 +267,18 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
             return failure(status: status, message: HTTPURLResponse.localizedString(forStatusCode: status))
         }
         guard let api = (error as? APIErrorResponse)?.error else { return error }
-        switch api.code ?? api.type {
+        return failure(code: api.code, type: api.type, message: api.message, status: nil)
+    }
+
+    private static func failure(code: String?, type: String?, message: String, status: Int?) -> LLMServiceError {
+        switch code ?? type {
         case "invalid_api_key", "authentication_error": return LLMServiceError.invalidAPIKey
         case "insufficient_quota", "billing_hard_limit_reached": return LLMServiceError.insufficientCredits
         case "rate_limit_exceeded", "rate_limit_error": return LLMServiceError.rateLimited
-        case "model_not_found": return failure(status: 404, message: api.message)
+        case "model_not_found": return failure(status: 404, message: message)
         default:
-            let status = api.type == "server_error" ? 500 : (api.type == "invalid_request_error" ? 400 : 0)
-            return failure(status: status, message: api.message)
+            let fallback = type == "server_error" ? 500 : (type == "invalid_request_error" ? 400 : 0)
+            return failure(status: status ?? code.flatMap(Int.init) ?? fallback, message: message)
         }
     }
 
@@ -258,7 +287,8 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
         try await withRetries {
             onDelta(nil)
             let (bytes, response) = try await self.session.bytes(for: request)
-            let isEventStream = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type")?.contains("text/event-stream") == true
+            defer { bytes.task.cancel() }  // [DONE] or an error can precede the end of the connection.
+            let isEventStream = (response as? HTTPURLResponse)?.mimeType?.lowercased() == "text/event-stream"
             guard isEventStream, (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? false else {
                 var data = Data()
                 for try await byte in bytes {
@@ -269,17 +299,25 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
             }
             var content = Data()
             let decoder = JSONDecoder()
+            // SSE keep-alives reset URLSession's idle timeout even when the
+            // provider stops sending events. Count only data as progress.
+            var lastEvent = ContinuousClock.now
             for try await line in bytes.lines {
+                try Task.checkCancellation()
+                let now = ContinuousClock.now
+                if now - lastEvent >= .seconds(Self.idleTimeout) { throw URLError(.timedOut) }
                 guard line.hasPrefix("data:") else {
                     continue  // comments (": keep-alive"), event names, blank lines
                 }
                 let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                guard !payload.isEmpty else { continue }
+                lastEvent = now
                 if payload == "[DONE]" {
                     break
                 }
                 let chunk = try decoder.decode(StreamChunk.self, from: Data(payload.utf8))
                 if let error = chunk.error {
-                    throw LLMServiceError.requestFailed(status: error.code ?? 0, message: error.message)
+                    throw error.failure()
                 }
                 if let text = chunk.choices?.first?.delta?.content, !text.isEmpty {
                     content.append(contentsOf: text.utf8)
@@ -298,7 +336,9 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
         while true {
             try Task.checkCancellation()
             do {
-                return try await attempt()
+                let result = try await attempt()
+                try Task.checkCancellation()
+                return result
             } catch where Task.isCancelled {
                 throw CancellationError()
             } catch where Self.isRetryable(error) && retries < retryDelays.count {
@@ -311,7 +351,7 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
     private static func isRetryable(_ error: any Error) -> Bool {
         switch error {
         case LLMServiceError.rateLimited: true
-        case LLMServiceError.requestFailed(let status, _): status >= 500
+        case LLMServiceError.requestFailed(let status, _): status == 408 || (500..<600).contains(status)
         case let error as URLError: [.timedOut, .networkConnectionLost, .cannotConnectToHost, .notConnectedToInternet].contains(error.code)
         default: false
         }
@@ -321,9 +361,10 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
         guard let status = (response as? HTTPURLResponse)?.statusCode, !(200..<300).contains(status) else {
             return
         }
-        let message = (try? JSONDecoder().decode(ErrorEnvelope.self, from: data))?.error.message
-            ?? String(decoding: data.prefix(300), as: UTF8.self)
-        throw failure(status: status, message: message)
+        if let envelope = try? JSONDecoder().decode(ErrorEnvelope.self, from: data) {
+            throw envelope.error.failure(httpStatus: status)
+        }
+        throw failure(status: status, message: String(decoding: data.prefix(300), as: UTF8.self))
     }
 
     private static func failure(status: Int, message: String) -> LLMServiceError {
@@ -338,7 +379,7 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
     private static func messageContent(from data: Data) throws -> Data {
         let completion = try JSONDecoder().decode(ChatCompletion.self, from: data)
         if let error = completion.error {
-            throw LLMServiceError.requestFailed(status: error.code ?? 0, message: error.message)
+            throw error.failure()
         }
         guard let content = completion.choices?.first?.message.content, !content.isEmpty else {
             throw LLMServiceError.emptyResponse
@@ -378,7 +419,25 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
 
     private struct ErrorBody: Decodable {
         let message: String
-        let code: Int?
+        let code: String?
+        let type: String?
+
+        private enum CodingKeys: CodingKey { case message, code, type }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            message = try fields.decode(String.self, forKey: .message)
+            type = try? fields.decode(String.self, forKey: .type)
+            if let number = try? fields.decode(Int.self, forKey: .code) {
+                code = String(number)
+            } else {
+                code = try? fields.decode(String.self, forKey: .code)
+            }
+        }
+
+        func failure(httpStatus: Int? = nil) -> LLMServiceError {
+            ChatCompletionsClient.failure(code: code, type: type, message: message, status: httpStatus)
+        }
     }
 
     private struct ModelList: Decodable {
