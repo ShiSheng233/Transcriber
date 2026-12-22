@@ -5,7 +5,12 @@ import LLMTranslation
 /// Creates the services once and hands them to view models.
 final class AppEnvironment {
     let settingsStore = SettingsStore()
-    let apiKeyStore = APIKeyStore()
+    #if DEBUG
+    /// Snapshot runs never read or write the user's stored keys.
+    let apiKeyStore: any APIKeyStoring = DebugSnapshotRenderer.isRequested ? DebugAPIKeyStore() : APIKeyStore()
+    #else
+    let apiKeyStore: any APIKeyStoring = APIKeyStore()
+    #endif
     let spellChecker = SystemSpellChecker()
     /// Finished LLM batches are kept two weeks, so a stopped or failed run
     /// started again does not pay for them twice.
