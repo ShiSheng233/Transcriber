@@ -44,7 +44,13 @@ public enum SubtitleRenderer {
         segments.enumerated().map { index, segment in
             let start = SubtitleTimestamp.hoursMinutesSeconds(segment.start, millisecondSeparator: millisecondSeparator)
             let end = SubtitleTimestamp.hoursMinutesSeconds(segment.end, millisecondSeparator: millisecondSeparator)
-            return "\(index + 1)\n\(start) --> \(end)\n\(stacked(segment.text, under: originals[index]))\n\n"
+            let text = stacked(segment.text, under: originals[index])
+            // A blank line terminates a cue. Pasted blank lines would discard
+            // everything after them on reimport, including the original.
+            let payload = text.contains(where: \.isNewline)
+                ? text.split(whereSeparator: \.isNewline).filter { !$0.allSatisfy(\.isWhitespace) }.joined(separator: "\n")
+                : text
+            return "\(index + 1)\n\(start) --> \(end)\n\(payload)\n\n"
         }.joined()
     }
 
@@ -52,12 +58,16 @@ public enum SubtitleRenderer {
     /// the next line's start tag. An original is a second line with the same
     /// start tag, which lyric players show together.
     private static func lrc(_ segments: [TimedText], _ originals: [String?]) -> String {
-        segments.enumerated().map { index, segment in
+        // A lyric occupies one physical line, even for multiline imports.
+        func lyric(_ text: String) -> String {
+            text.contains(where: \.isNewline) ? text.split(whereSeparator: \.isNewline).joined(separator: " ") : text
+        }
+        return segments.enumerated().map { index, segment in
             let start = SubtitleTimestamp.lrc(segment.start)
             let end = SubtitleTimestamp.lrc(segment.end)
-            var lines = "[\(start)]\(segment.text)\n"
+            var lines = "[\(start)]\(lyric(segment.text))\n"
             if let original = originals[index] {
-                lines += "[\(start)]\(original.replacing("\n", with: " "))\n"  // a lyric is one line
+                lines += "[\(start)]\(lyric(original))\n"
             }
             let nextStart = segments.indices.contains(index + 1) ? SubtitleTimestamp.lrc(segments[index + 1].start) : nil
             if end != nextStart {

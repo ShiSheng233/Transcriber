@@ -48,7 +48,11 @@ struct ASSDocument {
         text
             .replacing("{", with: "｛")
             .replacing("}", with: "｝")
+            // Outside overrides these are line breaks and a hard space.
+            // Protect literal text before inserting our own line breaks.
+            .replacing(/\\(?=[Nnh])/, with: "＼")
             .replacing("\r\n", with: "\\N")
             .replacing("\n", with: "\\N")
+            .replacing("\r", with: "\\N")
     }
 }

@@ -5,12 +5,14 @@ public enum SubtitleParserError: LocalizedError, Equatable {
     case unsupportedFormat(String)
     case unreadable
     case noCues
+    case timeOutOfRange
 
     public var errorDescription: String? {
         switch self {
         case .unsupportedFormat(let fileExtension): "Subtitles of type .\(fileExtension) cannot be read; use SRT or VTT."
         case .unreadable: "The subtitle file is not UTF-8 or UTF-16 text."
         case .noCues: "The subtitle file contains no subtitles."
+        case .timeOutOfRange: "The subtitle file contains times beyond the editor limit of \(AudioTime.maximumSubtitleTime.milliseconds / 3_600_000) hours."
         }
     }
 }
@@ -27,35 +29,61 @@ public enum SubtitleParser {
             throw SubtitleParserError.unsupportedFormat(fileExtension)
         }
         let data = try Data(contentsOf: url)
-        guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else {
+        guard let text = String(data: data, encoding: encoding(of: data)) else {
             throw SubtitleParserError.unreadable
         }
-        let cues = parse(text)
+        // Reject oversized files as a whole so saving cannot silently drop a cue.
+        let cues = try parse(text) { try timing($0, limit: .maximumSubtitleTime) }
         guard !cues.isEmpty else {
             throw SubtitleParserError.noCues
         }
         return cues
     }
 
+    private static func encoding(of data: Data) -> String.Encoding {
+        if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]) {
+            return .utf16
+        }
+        // Without a BOM, UTF-16 containing ASCII can decode as UTF-8 with
+        // embedded NULs. The low bytes of --> identify the byte order.
+        if let arrow = data.range(of: Data("-\0-\0>".utf8)) {
+            return arrow.lowerBound.isMultiple(of: 2) ? .utf16LittleEndian : .utf16BigEndian
+        }
+        return .utf8
+    }
+
     /// SRT and VTT share the cue shape: an optional identifier line, a
     /// "start --> end" line, then text up to a blank line.
     public static func parse(_ text: String) -> [TimedText] {
-        let lines = text
-            .replacingOccurrences(of: "\u{FEFF}", with: "")
+        // In-memory parsing is best effort over the full AudioTime range.
+        parse(text) { try? timing($0, limit: AudioTime(samples: .max)) }
+    }
+
+    private static func parse(_ text: String, timing: (String) throws -> (AudioTime, AudioTime)?) rethrows -> [TimedText] {
+        let lines = text.drop(while: { $0 == "\u{FEFF}" })
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
             .components(separatedBy: "\n")
+        let isWebVTT = lines.first?.hasPrefix("WEBVTT") == true
         var cues: [TimedText] = []
         var index = 0
         while index < lines.count {
-            guard let (start, end) = timing(lines[index]) else {
+            let line = lines[index]
+            if isWebVTT, line == "NOTE" || line.hasPrefix("NOTE ") || line.hasPrefix("NOTE\t") {
+                // A commented-out cue can itself contain a timing line.
+                while index < lines.count, !lines[index].trimmingCharacters(in: .whitespaces).isEmpty {
+                    index += 1
+                }
+                continue
+            }
+            guard let (start, end) = try timing(line) else {
                 index += 1
                 continue
             }
             index += 1
             var textLines: [String] = []
             while index < lines.count, !lines[index].trimmingCharacters(in: .whitespaces).isEmpty {
-                textLines.append(lines[index].trimmingCharacters(in: .whitespaces))
+                textLines.append(lines[index])
                 index += 1
             }
             let cueText = textLines.joined(separator: "\n")
@@ -67,29 +95,43 @@ public enum SubtitleParser {
     }
 
     /// "00:01:02,500 --> 00:01:04,000" (SRT) or "01:02.500 --> 01:04.000 align:start" (VTT).
-    private static func timing(_ line: String) -> (AudioTime, AudioTime)? {
+    private static func timing(_ line: String, limit: AudioTime) throws(SubtitleParserError) -> (AudioTime, AudioTime)? {
         let parts = line.components(separatedBy: "-->")
         guard parts.count == 2,
-              let start = time(parts[0].trimmingCharacters(in: .whitespaces)),
-              let endText = parts[1].trimmingCharacters(in: .whitespaces).split(separator: " ").first,
-              let end = time(String(endText)) else {
+              let start = try time(parts[0].trimmingCharacters(in: .whitespaces), limit: limit),
+              let endText = parts[1].split(maxSplits: 1, whereSeparator: \.isWhitespace).first,
+              let end = try time(String(endText), limit: limit) else {
             return nil
         }
         return (start, end)
     }
 
     /// "hh:mm:ss,mmm", "hh:mm:ss.mmm" or "mm:ss.mmm".
-    private static func time(_ text: String) -> AudioTime? {
-        let normalized = text.replacingOccurrences(of: ",", with: ".")
-        let fields = normalized.split(separator: ":")
-        guard (2...3).contains(fields.count) else {
+    private static func time(_ text: String, limit: AudioTime) throws(SubtitleParserError) -> AudioTime? {
+        // Restrict each field before conversion. Double also accepts signs,
+        // exponents, infinities and NaN, which can trap when converted to Int.
+        let millisecondsPerHour = 3_600_000
+        guard let fields = text.wholeMatch(of: /(?:([0-9]+):)?([0-9]{1,2}):([0-9]{1,2})(?:[.,]([0-9]+))?/),
+              let minutes = Int(fields.2), minutes < 60,
+              let seconds = Int(fields.3), seconds < 60 else {
             return nil
         }
-        let numbers = fields.compactMap { Double($0) }
-        guard numbers.count == fields.count else {
-            return nil
+        guard let hours = Int(fields.1 ?? "0"), hours <= limit.milliseconds / millisecondsPerHour else {
+            throw .timeOutOfRange
         }
-        let seconds = numbers.reduce(0) { $0 * 60 + $1 }
-        return AudioTime(milliseconds: Int((seconds * 1_000).rounded()))
+        var milliseconds = hours * millisecondsPerHour + (minutes * 60 + seconds) * 1_000
+        if let fraction = fields.4 {
+            // Keep accepting short fractions and round finer times to the nearest millisecond.
+            var digits = fraction.utf8.makeIterator()
+            for place in [100, 10, 1] {
+                guard let digit = digits.next() else { break }
+                milliseconds += Int(digit - UInt8(ascii: "0")) * place
+            }
+            if let next = digits.next(), next >= UInt8(ascii: "5") {
+                milliseconds += 1
+            }
+        }
+        guard milliseconds <= limit.milliseconds else { throw .timeOutOfRange }
+        return AudioTime(milliseconds: milliseconds)
     }
 }

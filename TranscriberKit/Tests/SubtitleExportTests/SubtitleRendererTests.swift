@@ -31,6 +31,25 @@ struct SubtitleRendererTests {
         #expect(rendered.hasSuffix("Dialogue: 0,1:02:03.45,1:02:05.00,Default,,0,0,0,,｛\\b1｝一\\N二\n"))
     }
 
+    @Test func assKeepsLiteralControlSequencesAndCarriageReturnsInOneEvent() {
+        let segment = TimedText(start: .zero, end: AudioTime(seconds: 1), text: "C:\\new\\Notes\\home\rnext")
+        let rendered = SubtitleRenderer.render([segment], as: .ass, originals: ["one\r\ntwo"])
+        #expect(rendered.hasSuffix(",,C:＼new＼Notes＼home\\Nnext\\N{\\rOriginal}one\\Ntwo\n"))
+    }
+
+    @Test(arguments: [SubtitleFormat.srt, .vtt])
+    func pastedBlankLinesDoNotEndTheCueEarly(_ format: SubtitleFormat) {
+        let segment = TimedText(start: .zero, end: AudioTime(seconds: 1), text: "\nfirst\r\n \t\r\nsecond\n\n")
+        let rendered = SubtitleRenderer.render([segment], as: format, originals: ["source"])
+        #expect(SubtitleParser.parse(rendered).map(\.text) == ["first\nsecond\nsource"])
+    }
+
+    @Test func eachMultilineLyricHasASingleTimestamp() {
+        let segment = TimedText(start: .zero, end: AudioTime(seconds: 1), text: "first\nsecond")
+        let rendered = SubtitleRenderer.render([segment], as: .lrc, originals: ["one\r\ntwo\rthree"])
+        #expect(rendered == "[00:00.00]first second\n[00:00.00]one two three\n[00:01.00]\n")
+    }
+
     private static let bilingual = [
         TimedText(start: .zero, end: AudioTime(seconds: 1), text: "你好"),
         TimedText(start: AudioTime(seconds: 2), end: AudioTime(seconds: 3), text: "谢谢"),
