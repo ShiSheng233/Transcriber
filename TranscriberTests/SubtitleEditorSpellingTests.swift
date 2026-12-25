@@ -16,7 +16,7 @@ struct SubtitleEditorSpellingTests {
     ]
 
     private func makeEditor(selecting index: Int) -> SubtitleEditorViewModel {
-        let editor = SubtitleEditorViewModel(spellChecker: checker)
+        let editor = SubtitleEditorViewModel(spellChecker: checker, userDefaults: TestLines.isolatedDefaults())
         editor.load(Self.lines, isEditable: true)
         editor.undoManager = undoManager
         editor.select([index])
@@ -129,7 +129,7 @@ struct SubtitleEditorSpellingTests {
     }
 
     @Test func checksOnlyEditableLinesWithAChecker() {
-        let readOnly = SubtitleEditorViewModel(spellChecker: checker)
+        let readOnly = SubtitleEditorViewModel(spellChecker: checker, userDefaults: TestLines.isolatedDefaults())
         readOnly.load(Self.lines, isEditable: false)
         #expect(!readOnly.canCheckSpelling)
         #expect(readOnly.firstMisspelling() == nil)
