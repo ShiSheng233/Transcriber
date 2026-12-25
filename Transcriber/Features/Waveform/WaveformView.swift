@@ -365,11 +365,8 @@ final class WaveformView: NSView {
     private func drawTimingBadge(in body: NSRect) {
         let isDraft = editor.hasTimingPreview
         let label: String
-        if isDraft, let line = editor.activeLine {
-            let start = SubtitleTimeFormat.string(line.start)
-            let end = SubtitleTimeFormat.string(line.end)
-            let duration = SubtitleTimeFormat.string(line.end - line.start)
-            label = String(localized: "Draft \(start)–\(end) (\(duration)), G Commit & Next, ⎋ Discard")
+        if isDraft {
+            label = String(localized: "Draft: G Commit & Next, ⎋ Discard")
         } else {
             label = String(localized: "Click-to-Time: Left Start, Right End, G Commit & Next")
         }
@@ -624,7 +621,6 @@ final class WaveformView: NSView {
             KeyboardShortcut(name: String(localized: "Set Draft Start"), keyEquivalent: "", gesture: String(localized: "Click")),
             KeyboardShortcut(name: String(localized: "Set Draft End"), keyEquivalent: "", gesture: String(localized: "Right-Click")),
             KeyboardShortcut(name: String(localized: "Commit Timing and Next Line"), keyEquivalent: "g"),
-            KeyboardShortcut(name: String(localized: "Commit Timing and Next Line"), keyEquivalent: "\r"),
             KeyboardShortcut(name: String(localized: "Discard Timing Draft"), keyEquivalent: "\u{1b}"),
             KeyboardShortcut(name: String(localized: "Zoom"), keyEquivalent: "", modifiers: .option, gesture: scroll),
             KeyboardShortcut(name: String(localized: "Zoom"), keyEquivalent: "", modifiers: .command, gesture: scroll),
