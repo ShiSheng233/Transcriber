@@ -10,6 +10,7 @@ final class JobDetailViewModel {
     private static let showsPlayerKey = "ShowsPlayer"
     private static let timingModeKey = "ShowsTimingMode"
     private static let spectrogramKey = "ShowsSpectrogram"
+    private static let commitAndAdvanceKey = "UsesCommitAndAdvanceTiming"
     private static let editingToolsKey = "ShowsEditingTools"
     private static let sourceColumnKey = "ShowsSourceColumn"
     private static let spellingWhileTypingKey = "ChecksSpellingWhileTyping"
@@ -60,6 +61,7 @@ final class JobDetailViewModel {
         isPlayerMuted = userDefaults.bool(forKey: Self.playerMutedKey)
         editor.setPrefersSourceColumn(userDefaults.object(forKey: Self.sourceColumnKey) == nil || userDefaults.bool(forKey: Self.sourceColumnKey))
         waveform.setShowsSpectrogram(userDefaults.bool(forKey: Self.spectrogramKey))
+        waveform.setCommitAndAdvance(userDefaults.bool(forKey: Self.commitAndAdvanceKey))
         editor.setChecksSpellingWhileTyping(
             userDefaults.object(forKey: Self.spellingWhileTypingKey) == nil || userDefaults.bool(forKey: Self.spellingWhileTypingKey)
         )
@@ -137,6 +139,13 @@ final class JobDetailViewModel {
         let shows = !waveform.showsSpectrogram
         waveform.setShowsSpectrogram(shows)
         userDefaults.set(shows, forKey: Self.spectrogramKey)
+    }
+
+    func toggleCommitAndAdvance() {
+        let on = !waveform.isCommitAndAdvanceOn
+        waveform.setCommitAndAdvance(on)
+        userDefaults.set(on, forKey: Self.commitAndAdvanceKey)
+        if !on { editor.cancelTimingPreview() }
     }
 
     func toggleSourceColumn() {

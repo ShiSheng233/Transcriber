@@ -26,6 +26,7 @@ final class WaveformViewModel {
     private(set) var visibleStart = AudioTime.zero
     /// Shows the spectrogram instead of the peaks; the peaks stay while it loads.
     private(set) var showsSpectrogram = false
+    private(set) var isCommitAndAdvanceOn = false
     /// The shown file's spectrogram, made only once it is asked for.
     private(set) var spectrogram: Spectrogram?
     private(set) var isLoadingSpectrogram = false
@@ -111,6 +112,11 @@ final class WaveformViewModel {
             // A loaded spectrogram is kept for switching back; a half-made one is not.
             cancelSpectrogram()
         }
+    }
+
+    func setCommitAndAdvance(_ on: Bool) {
+        guard on != isCommitAndAdvanceOn else { return }
+        isCommitAndAdvanceOn = on
     }
 
     /// Once the waveform is in: the spectrogram is analyzed after it, so the

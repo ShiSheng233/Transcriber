@@ -67,6 +67,38 @@ final class JobDetailViewModelTests {
         #expect(!makeViewModel().waveform.showsSpectrogram)
     }
 
+    @Test func theCommitAndAdvanceChoiceIsRemembered() {
+        let detail = makeViewModel()
+        #expect(!detail.waveform.isCommitAndAdvanceOn)
+        detail.toggleCommitAndAdvance()
+        #expect(defaults.bool(forKey: "UsesCommitAndAdvanceTiming"))
+        let relaunched = makeViewModel()
+        #expect(relaunched.waveform.isCommitAndAdvanceOn)
+        relaunched.toggleCommitAndAdvance()
+        #expect(!makeViewModel().waveform.isCommitAndAdvanceOn)
+    }
+
+    @Test func leavingCommitAndAdvanceOrHidingTheWaveformDiscardsTheDraft() {
+        let detail = makeViewModel()
+        detail.show(Self.editingJob())
+        detail.toggleTimingMode()
+        detail.toggleCommitAndAdvance()
+        detail.editor.select([0])
+        detail.editor.previewEnd(of: 0, to: AudioTime(milliseconds: 1_200), movesNeighbours: false)
+        #expect(detail.editor.hasTimingPreview)
+        detail.toggleCommitAndAdvance()
+        #expect(!detail.editor.hasTimingPreview)
+        #expect(detail.editor.displayedLines == TestLines.three)
+
+        detail.toggleCommitAndAdvance()
+        detail.editor.previewEnd(of: 0, to: AudioTime(milliseconds: 1_300), movesNeighbours: false)
+        #expect(detail.editor.hasTimingPreview)
+        detail.toggleTimingMode()
+        #expect(!detail.editor.hasTimingPreview)
+        #expect(detail.editor.displayedLines == TestLines.three)
+        #expect(detail.waveform.isCommitAndAdvanceOn)
+    }
+
     @Test func playerVolumeAndMuteAreRemembered() {
         makeViewModel().setPlayerVolume(0.25, isMuted: true)
         let relaunched = makeViewModel()

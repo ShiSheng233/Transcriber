@@ -82,22 +82,41 @@ extension SubtitleEditorViewModel {
 
     // MARK: Waveform handles
 
+    var hasTimingPreview: Bool { timingPreview != nil }
+
+    func previewStart(of index: Int, to time: AudioTime, movesNeighbours: Bool) {
+        guard displayedLines.indices.contains(index) else { return }
+        let line = displayedLines[index]
+        let start = max(time, .zero)
+        let end = start < line.end ? line.end : start + max(line.end - line.start, AudioTime(milliseconds: 1))
+        previewTimes(of: index, start: start, end: end, movesNeighbours: movesNeighbours, preservesUnchangedNeighbours: true)
+    }
+
+    func previewEnd(of index: Int, to time: AudioTime, movesNeighbours: Bool) {
+        guard displayedLines.indices.contains(index) else { return }
+        let start = displayedLines[index].start
+        let end = time > start ? time : start + AudioTime(milliseconds: 1)
+        previewTimes(of: index, start: start, end: end, movesNeighbours: movesNeighbours, preservesUnchangedNeighbours: true)
+    }
+
     /// Shows new times for one line while its handle is dragged; with
     /// `movesNeighbours`, the touching end of the neighbouring line follows.
-    func previewTimes(of index: Int, start: AudioTime, end: AudioTime, movesNeighbours: Bool) {
+    func previewTimes(of index: Int, start: AudioTime, end: AudioTime, movesNeighbours: Bool, preservesUnchangedNeighbours: Bool = false) {
         guard isEditable, lines.indices.contains(index) else { return }
-        var preview = lines
+        var preview = preservesUnchangedNeighbours ? displayedLines : lines
         let old = lines[index]
-        preview[index].start = min(start, end)
-        preview[index].end = max(start, end)
-        if movesNeighbours {
-            if index > 0, preview[index].start != old.start, lines[index - 1].end == old.start {
-                preview[index - 1].end = max(preview[index].start, lines[index - 1].start)
-            }
-            if index + 1 < lines.count, preview[index].end != old.end, lines[index + 1].start == old.end {
-                preview[index + 1].start = min(preview[index].end, lines[index + 1].end)
-            }
+        let newStart = min(start, end)
+        let newEnd = max(start, end)
+        if index > 0, lines[index - 1].end == old.start,
+           !preservesUnchangedNeighbours || newStart != preview[index].start {
+            preview[index - 1].end = movesNeighbours && newStart != old.start ? max(newStart, lines[index - 1].start) : old.start
         }
+        if index + 1 < lines.count, lines[index + 1].start == old.end,
+           !preservesUnchangedNeighbours || newEnd != preview[index].end {
+            preview[index + 1].start = movesNeighbours && newEnd != old.end ? min(newEnd, lines[index + 1].end) : old.end
+        }
+        preview[index].start = newStart
+        preview[index].end = newEnd
         setTimingPreview(preview, selection: selection)
     }
 
@@ -122,6 +141,16 @@ extension SubtitleEditorViewModel {
         if timingPreview != nil {
             setTimingPreview(nil, selection: [])
         }
+    }
+
+    @discardableResult
+    func commitTimingPreviewAndAdvance(actionName: String = String(localized: "Change Times")) -> Bool {
+        if hasTimingPreview { commitTimingPreview(actionName: actionName) }
+        return selectNextLine()
+    }
+
+    func discardTimingPreview() {
+        cancelTimingPreview()
     }
 
     // MARK: Playback ranges

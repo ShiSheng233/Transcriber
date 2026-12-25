@@ -33,6 +33,8 @@ import AppKit
     func playAfterEnd(_ sender: Any?)
     func togglePlayback(_ sender: Any?)
     func selectNextLine(_ sender: Any?)
+    func commitTimingAndAdvance(_ sender: Any?)
+    func discardTimingDraft(_ sender: Any?)
     func selectPreviousLine(_ sender: Any?)
     func splitLineAtPlayhead(_ sender: Any?)
     func joinLinesKeepingFirstText(_ sender: Any?)
@@ -47,6 +49,7 @@ import AppKit
     func toggleWaveform(_ sender: Any?)
     func toggleSourceColumn(_ sender: Any?)
     func toggleSpectrogram(_ sender: Any?)
+    func toggleCommitAndAdvance(_ sender: Any?)
     func zoomInWaveform(_ sender: Any?)
     func zoomOutWaveform(_ sender: Any?)
     func fitWaveformToLine(_ sender: Any?)
@@ -118,7 +121,7 @@ enum SubtitleEditorMenu {
         Item(title: String(localized: "Make Times Continuous (Change End)"), action: #selector(Commands.makeEndsContinuous(_:))),
     ]
 
-    static let timingItems: Group = [
+    private static let standardTimingItems: Group = [
         Item(title: String(localized: "Set Start to Playhead"), action: #selector(Commands.setStartToPlayback(_:)), key: "3"),
         Item(title: String(localized: "Set End to Playhead"), action: #selector(Commands.setEndToPlayback(_:)), key: "4"),
         Item(title: String(localized: "Shift Lines to Playhead"), action: #selector(Commands.shiftToPlayback(_:)), key: "6"),
@@ -127,6 +130,12 @@ enum SubtitleEditorMenu {
         Item(title: String(localized: "Shift Times…"), action: #selector(Commands.shiftTimes(_:)), key: "i"),
         Item(title: String(localized: "Adjust Timing…"), action: #selector(Commands.showTimingPostProcessor(_:)), key: "i", modifiers: [.command, .shift]),
         Item(title: String(localized: "Align Times to Video Frames"), action: #selector(Commands.alignTimesToVideoFrames(_:))),
+    ]
+
+    static let timingItems: Group = standardTimingItems + [
+        nil,
+        Item(title: String(localized: "Commit Timing and Next Line"), action: #selector(Commands.commitTimingAndAdvance(_:))),
+        Item(title: String(localized: "Discard Timing Draft"), action: #selector(Commands.discardTimingDraft(_:))),
     ]
 
     static let splitItems: Group = [
@@ -160,6 +169,7 @@ enum SubtitleEditorMenu {
         Item(title: String(localized: "Show Original Text"), action: #selector(Commands.toggleSourceColumn(_:)), key: "o", modifiers: [.command, .option]),
         nil,
         Item(title: String(localized: "Show Spectrogram"), action: #selector(Commands.toggleSpectrogram(_:)), key: "s", modifiers: [.command, .option]),
+        Item(title: String(localized: "Click-to-Time (Commit and Advance)"), action: #selector(Commands.toggleCommitAndAdvance(_:)), key: "c", modifiers: [.command, .option]),
         Item(title: String(localized: "Zoom In Waveform"), action: #selector(Commands.zoomInWaveform(_:)), key: "="),
         Item(title: String(localized: "Zoom Out Waveform"), action: #selector(Commands.zoomOutWaveform(_:)), key: "-"),
         Item(title: String(localized: "Fit Waveform to Line"), action: #selector(Commands.fitWaveformToLine(_:)), key: "0"),
@@ -228,7 +238,7 @@ enum SubtitleEditorMenu {
     static func make() -> NSMenu {
         let menu = NSMenu()
         add(lineItems + [nil], to: menu)
-        menu.addItem(submenu(String(localized: "Timing"), timingItems))
+        menu.addItem(submenu(String(localized: "Timing"), standardTimingItems))
         menu.addItem(submenu(String(localized: "Playback"), playbackItems))
         menu.addItem(.separator())
         add(modelItems, to: menu)

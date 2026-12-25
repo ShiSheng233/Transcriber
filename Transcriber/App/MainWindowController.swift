@@ -503,6 +503,17 @@ extension MainWindowController: SubtitleEditorCommands {
         }
     }
 
+    @objc func commitTimingAndAdvance(_ sender: Any?) {
+        guard isCommandEnabled(#selector(commitTimingAndAdvance(_:))) else { return }
+        if editor.commitTimingPreviewAndAdvance(), let index = editor.activeIndex {
+            detailViewController.seekToLine(index)
+        }
+    }
+
+    @objc func discardTimingDraft(_ sender: Any?) {
+        editor.discardTimingPreview()
+    }
+
     @objc func splitLineAtPlayhead(_ sender: Any?) {
         let editorView = detailViewController.editorView
         let offset = editorView.isEditingText ? editorView.textCursorOffset : nil
@@ -531,6 +542,10 @@ extension MainWindowController: SubtitleEditorCommands {
 
     @objc func toggleSpectrogram(_ sender: Any?) {
         detailViewModel.toggleSpectrogram()
+    }
+
+    @objc func toggleCommitAndAdvance(_ sender: Any?) {
+        detailViewModel.toggleCommitAndAdvance()
     }
 
     @objc func zoomInWaveform(_ sender: Any?) {
@@ -674,7 +689,7 @@ extension MainWindowController: NSMenuItemValidation {
         case #selector(toggleEditingTools(_:)):
             menuItem.title = detailViewModel.showsEditingTools ? String(localized: "Hide Editing Tools") : String(localized: "Show Editing Tools")
         case #selector(toggleWaveform(_:)), #selector(toggleSourceColumn(_:)), #selector(toggleSpectrogram(_:)),
-             #selector(toggleSpellingWhileTyping(_:)):
+             #selector(toggleSpellingWhileTyping(_:)), #selector(toggleCommitAndAdvance(_:)):
             menuItem.state = isCommandOn(action) ? .on : .off
         default:
             break
@@ -688,6 +703,7 @@ extension MainWindowController: NSMenuItemValidation {
         case #selector(toggleWaveform(_:)): detailViewModel.isTimingModeOn
         case #selector(toggleSourceColumn(_:)): editor.showsSourceColumn
         case #selector(toggleSpectrogram(_:)): detailViewModel.waveform.showsSpectrogram
+        case #selector(toggleCommitAndAdvance(_:)): detailViewModel.waveform.isCommitAndAdvanceOn
         case #selector(toggleSpellingWhileTyping(_:)): editor.checksSpellingWhileTyping
         default: false
         }
@@ -720,6 +736,10 @@ extension MainWindowController: NSMenuItemValidation {
             return detailViewModel.showsPlayerArea
         case #selector(selectNextLine(_:)):
             return !editor.lines.isEmpty
+        case #selector(commitTimingAndAdvance(_:)):
+            return detailViewModel.showsWaveform && editor.canEditSelection
+        case #selector(discardTimingDraft(_:)):
+            return editor.hasTimingPreview
         case #selector(selectPreviousLine(_:)):
             return editor.activeLine != nil
         case #selector(showFindReplace(_:)), #selector(findNextSubtitle(_:)), #selector(showSelectLines(_:)):
@@ -742,7 +762,8 @@ extension MainWindowController: NSMenuItemValidation {
             return editor.canCheckSpelling
         case #selector(toggleSpellingWhileTyping(_:)):
             return editor.spellChecker != nil
-        case #selector(toggleSpectrogram(_:)), #selector(zoomInWaveform(_:)), #selector(zoomOutWaveform(_:)):
+        case #selector(toggleSpectrogram(_:)), #selector(toggleCommitAndAdvance(_:)),
+             #selector(zoomInWaveform(_:)), #selector(zoomOutWaveform(_:)):
             return detailViewModel.showsWaveform
         case #selector(fitWaveformToLine(_:)):
             return detailViewModel.showsWaveform && editor.activeLine != nil
