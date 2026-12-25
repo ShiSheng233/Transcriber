@@ -1,4 +1,5 @@
 import AVFoundation
+import Darwin
 import Foundation
 import Testing
 import TranscriberCore
@@ -12,6 +13,18 @@ struct MediaDecoderTests {
     /// AAC end padding: FFmpeg 9 trims it, the FFmpeg 7.1 inside PyAV does not,
     /// so the last samples (at most one 1024-sample AAC frame at 44.1 kHz) differ.
     private static let aacTailSampleCount = 1_024 * 16_000 / 44_100
+
+    @Test func onlyEndOfFileEndsPacketReadingNormally() throws {
+        #expect(try MediaDecoder.didReadPacket(0))
+        #expect(try !MediaDecoder.didReadPacket(FFmpegError.endOfFile.code))
+    }
+
+    @Test(arguments: [-EIO, -EAGAIN])
+    func packetReadErrorsFailDecoding(code: Int32) {
+        #expect(throws: MediaDecodingError.decodingFailed(FFmpegError(code: code))) {
+            try MediaDecoder.didReadPacket(code)
+        }
+    }
 
     @Test func pcmMatchesFasterWhisperExactly() throws {
         let audio = try MediaDecoder().decodeAudio(at: try Self.fixtureURL("stereo-44k.wav"))
