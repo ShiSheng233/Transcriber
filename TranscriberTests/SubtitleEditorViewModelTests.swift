@@ -9,7 +9,7 @@ struct SubtitleEditorViewModelTests {
     private let undoManager = UndoManager()
 
     @Test func loadsLines() {
-        let editor = SubtitleEditorViewModel()
+        let editor = SubtitleEditorViewModel(userDefaults: TestLines.isolatedDefaults())
         editor.load([TestLines.line(0, 1_000, "a")], originalLines: [], isEditable: true)
         #expect(editor.rows.count == 1)
     }
@@ -60,7 +60,7 @@ struct SubtitleEditorViewModelTests {
     }
 
     @Test func nothingChangesWhileNotEditable() {
-        let editor = SubtitleEditorViewModel()
+        let editor = SubtitleEditorViewModel(userDefaults: TestLines.isolatedDefaults())
         editor.load(TestLines.three, isEditable: false)
         editor.select([0])
         editor.setText("changed")

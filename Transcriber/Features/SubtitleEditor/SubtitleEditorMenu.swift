@@ -41,6 +41,9 @@ import AppKit
     func showTimingPostProcessor(_ sender: Any?)
     func alignTimesToVideoFrames(_ sender: Any?)
     func showSelectLines(_ sender: Any?)
+    func showQAReview(_ sender: Any?)
+    func selectNextQAIssue(_ sender: Any?)
+    func selectPreviousQAIssue(_ sender: Any?)
     func showConsistencyCheck(_ sender: Any?)
     func showSpellingCheck(_ sender: Any?)
     func toggleSpellingWhileTyping(_ sender: Any?)
@@ -210,6 +213,9 @@ enum SubtitleEditorMenu {
             Item(title: String(localized: "Find and Replace…"), action: #selector(Commands.showFindReplace(_:)), key: "f"),
             Item(title: String(localized: "Find Next"), action: #selector(Commands.findNextSubtitle(_:)), key: "g"),
             Item(title: String(localized: "Select Lines…"), action: #selector(Commands.showSelectLines(_:)), key: "l"),
+            Item(title: String(localized: "Review QA Issues"), action: #selector(Commands.showQAReview(_:))),
+            Item(title: String(localized: "Next QA Issue"), action: #selector(Commands.selectNextQAIssue(_:))),
+            Item(title: String(localized: "Previous QA Issue"), action: #selector(Commands.selectPreviousQAIssue(_:))),
             Item(title: String(localized: "Check Consistency…"), action: #selector(Commands.showConsistencyCheck(_:)), key: "c", modifiers: [.command, .shift]),
             // ⌘; is Check Document Now in other Mac apps.
             Item(title: String(localized: "Check Spelling…"), action: #selector(Commands.showSpellingCheck(_:)), key: ";"),

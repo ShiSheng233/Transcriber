@@ -22,6 +22,7 @@ final class MainWindowController: NSWindowController {
         videoFramesNote: { [detailViewModel] in detailViewModel.videoFramesUnavailableReason }
     )
     private lazy var selectLinesSheet = SelectLinesSheet(editor: detailViewModel.editor)
+    private lazy var qaThresholdsSheet = SubtitleQAThresholdsSheet(editor: detailViewModel.editor)
     private lazy var consistencySheet = ConsistencySheet(editor: detailViewModel.editor) { [queueViewModel] in
         queueViewModel.glossaryTerms
     }
@@ -88,6 +89,7 @@ final class MainWindowController: NSWindowController {
         }
         inspectorViewController.isCommandEnabled = { [weak self] action in self?.isCommandEnabled(action) ?? false }
         let actionBar = detailViewController.editorView.actionBar
+        detailViewController.editorView.onShowQAThresholds = { [weak self] in self?.showQAThresholds() }
         actionBar.isCommandEnabled = { [weak self] action in self?.isCommandEnabled(action) ?? false }
         detailViewController.onAddFiles = { [weak self] in self?.addFiles(nil) }
         actionBar.isCommandOn = { [weak self] action in self?.isCommandOn(action) ?? false }
@@ -445,6 +447,24 @@ extension MainWindowController: SubtitleEditorCommands {
         selectLinesSheet.begin(on: window)
     }
 
+    @objc func showQAReview(_ sender: Any?) {
+        detailViewController.editorView.showQAReview()
+    }
+
+    @objc func selectNextQAIssue(_ sender: Any?) {
+        detailViewController.editorView.stepQAIssue(forward: true)
+    }
+
+    @objc func selectPreviousQAIssue(_ sender: Any?) {
+        detailViewController.editorView.stepQAIssue(forward: false)
+    }
+
+    private func showQAThresholds() {
+        guard let window else { return }
+        detailViewController.editorView.commitPendingText()
+        qaThresholdsSheet.begin(on: window)
+    }
+
     @objc func showConsistencyCheck(_ sender: Any?) {
         guard let window else { return }
         detailViewController.editorView.commitPendingText()
@@ -722,8 +742,10 @@ extension MainWindowController: NSMenuItemValidation {
             return !editor.lines.isEmpty
         case #selector(selectPreviousLine(_:)):
             return editor.activeLine != nil
-        case #selector(showFindReplace(_:)), #selector(findNextSubtitle(_:)), #selector(showSelectLines(_:)):
+        case #selector(showFindReplace(_:)), #selector(findNextSubtitle(_:)), #selector(showSelectLines(_:)), #selector(showQAReview(_:)):
             return !editor.lines.isEmpty
+        case #selector(selectNextQAIssue(_:)), #selector(selectPreviousQAIssue(_:)):
+            return !editor.qaReport.issues.isEmpty
         case #selector(joinLines(_:)), #selector(joinLinesKeepingFirstText(_:)):
             return editor.canMerge
         case #selector(swapLines(_:)):

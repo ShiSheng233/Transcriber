@@ -16,7 +16,7 @@ final class SubtitleEditorViewModel {
         let end: String
         let duration: String
         let charactersPerSecond: String
-        /// 0 up to 15 CPS, rising to 1 at 30: how red the CPS cell is (Aegisub).
+        /// 0 up to the QA threshold, rising to 1: how red the CPS cell is (Aegisub).
         let readingSpeedWarning: Double
         let text: String
         /// The line before the language model changed it; empty if unknown.
@@ -30,9 +30,8 @@ final class SubtitleEditorViewModel {
         let overlapsActiveLine: Bool
     }
 
-    /// Aegisub `Subtitle/Character Counter/CPS Warning Threshold` and `Error Threshold`.
-    private static let readingSpeedWarning = 15.0
-    private static let readingSpeedError = 30.0
+    /// Aegisub's warning (15 CPS) and error (30 CPS) thresholds are 15 CPS apart.
+    private static let readingSpeedWarningRange = 15.0
     /// Typing into one line within this long is one undo step (Aegisub).
     private static let typingUndoWindow: TimeInterval = 30
 
@@ -71,8 +70,19 @@ final class SubtitleEditorViewModel {
     /// The user's choice: the edit box marks misspelled words as they are typed.
     private(set) var checksSpellingWhileTyping = true
 
-    init(spellChecker: (any SpellChecking)? = nil) {
+    @ObservationIgnored private let userDefaults: UserDefaults
+    private(set) var qaThresholds: SubtitleQA.Thresholds
+
+    init(spellChecker: (any SpellChecking)? = nil, userDefaults: UserDefaults = .standard) {
         self.spellChecker = spellChecker
+        self.userDefaults = userDefaults
+        qaThresholds = Self.loadQAThresholds(from: userDefaults)
+    }
+
+    func updateQAThresholds(_ thresholds: SubtitleQA.Thresholds) {
+        guard thresholds.isValid, let data = try? JSONEncoder().encode(thresholds) else { return }
+        qaThresholds = thresholds
+        userDefaults.set(data, forKey: Self.qaThresholdsKey)
     }
 
     /// The lines as shown: with a drag in progress applied.
@@ -122,11 +132,12 @@ final class SubtitleEditorViewModel {
         let lines = displayedLines
         let overlaps = activeIndex.map { SubtitleEditing.overlapping($0, in: lines) } ?? []
         let sources = hasSources ? sources : Array(repeating: nil, count: lines.count)
+        let warningThreshold = qaThresholds.maxCharactersPerSecond
         return lines.enumerated().map { index, line in
             let speed = SubtitleEditing.charactersPerSecond(line)
             let warning = speed.map { speed in
-                speed <= Self.readingSpeedWarning ? 0
-                    : min((speed - Self.readingSpeedWarning + 1) / (Self.readingSpeedError - Self.readingSpeedWarning + 1), 1)
+                speed <= warningThreshold ? 0
+                    : min((speed - warningThreshold + 1) / (Self.readingSpeedWarningRange + 1), 1)
             } ?? 0
             return Row(
                 number: index + 1,
@@ -154,9 +165,9 @@ final class SubtitleEditorViewModel {
         return confidence.isDoubtful ? String(localized: "Doubtful: the model's checks failed (\(numbers))") : numbers
     }
 
-    /// "12/40": the active line's longest line against Aegisub's limit.
+    /// "12/40": the active line's longest line against the QA limit.
     var characterCount: (count: Int, limit: Int)? {
-        activeLine.map { (SubtitleEditing.longestLineLength($0.text), SubtitleEditing.characterLimit) }
+        activeLine.map { (SubtitleEditing.longestLineLength($0.text), qaThresholds.maxCharactersPerLine) }
     }
 
     /// The line the edit box shows: the first selected one.

@@ -25,6 +25,8 @@ final class SubtitleEditorView: NSView {
 
     let actionBar = SubtitleEditorActionBar()
     let findBar: FindReplaceBar
+    private let qaBar: SubtitleQABar
+    var onShowQAThresholds: () -> Void = {}
     private var actionBarSeparator = NSBox()
     private let tableView = SubtitleGridTableView()
     private let sourceLabel = NSTextField(wrappingLabelWithString: "")
@@ -50,10 +52,15 @@ final class SubtitleEditorView: NSView {
     init(viewModel: SubtitleEditorViewModel) {
         self.viewModel = viewModel
         findBar = FindReplaceBar(editor: viewModel)
+        qaBar = SubtitleQABar(editor: viewModel)
         super.init(frame: .zero)
         findBar.isHidden = true
         findBar.onClose = { [weak self] in self?.hideFindBar() }
         findBar.onFound = { [weak self] index in self?.onUserSelectedLine(index) }
+        qaBar.isHidden = true
+        qaBar.onClose = { [weak self] in self?.hideQAReview() }
+        qaBar.onShowThresholds = { [weak self] in self?.onShowQAThresholds() }
+        qaBar.onStep = { [weak self] forward in self?.stepQAIssue(forward: forward) }
         buildGrid()
         let editBox = buildEditBox()
         let gridScroll = NSScrollView()
@@ -62,7 +69,7 @@ final class SubtitleEditorView: NSView {
         gridScroll.autohidesScrollers = true
 
         actionBarSeparator = Self.separator()
-        let column = NSStackView(views: [actionBar, actionBarSeparator, editBox, findBar, gridScroll])
+        let column = NSStackView(views: [actionBar, actionBarSeparator, editBox, findBar, qaBar, gridScroll])
         column.orientation = .vertical
         column.spacing = 0
         column.distribution = .fill
@@ -120,6 +127,7 @@ final class SubtitleEditorView: NSView {
     }
 
     func showFindBar() {
+        qaBar.isHidden = true
         findBar.isHidden = false
         findBar.refresh()
         layoutSubtreeIfNeeded()
@@ -128,6 +136,38 @@ final class SubtitleEditorView: NSView {
 
     private func hideFindBar() {
         findBar.isHidden = true
+        window?.makeFirstResponder(tableView)
+    }
+
+    func showQAReview() {
+        if !findBar.isHidden {
+            hideFindBar()
+        }
+        qaBar.isHidden = false
+        qaBar.refresh()
+        layoutSubtreeIfNeeded()
+    }
+
+    func stepQAIssue(forward: Bool) {
+        if editedTimeField != nil, window?.makeFirstResponder(tableView) != true {
+            return
+        }
+        commitPendingText()
+        if qaBar.isHidden {
+            showQAReview()
+        }
+        let moved = forward ? viewModel.selectNextQAIssue() : viewModel.selectPreviousQAIssue()
+        if moved, let index = viewModel.activeIndex {
+            scrollToShow(row: index)
+            onUserSelectedLine(index)
+            qaBar.refresh()
+        } else {
+            NSSound.beep()
+        }
+    }
+
+    private func hideQAReview() {
+        qaBar.isHidden = true
         window?.makeFirstResponder(tableView)
     }
 
@@ -328,6 +368,7 @@ final class SubtitleEditorView: NSView {
         }
         actionBar.validate()
         findBar.refresh()
+        qaBar.refresh()
         renderEditBox()
     }
 

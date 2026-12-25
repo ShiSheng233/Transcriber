@@ -50,7 +50,7 @@ final class JobDetailViewModel {
         spellChecker: (any SpellChecking)? = nil
     ) {
         self.userDefaults = userDefaults
-        editor = SubtitleEditorViewModel(spellChecker: spellChecker)
+        editor = SubtitleEditorViewModel(spellChecker: spellChecker, userDefaults: userDefaults)
         waveform = WaveformViewModel(loader: waveformLoader)
         videoFrames = VideoFramesViewModel(loader: videoFramesLoader)
         showsPlayer = userDefaults.object(forKey: Self.showsPlayerKey) == nil || userDefaults.bool(forKey: Self.showsPlayerKey)
