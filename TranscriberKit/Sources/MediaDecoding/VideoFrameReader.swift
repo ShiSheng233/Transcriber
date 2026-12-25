@@ -32,13 +32,21 @@ public struct VideoFrameReader: Sendable {
     /// players put time zero); `nil` when the file has no video. Checks for
     /// cancellation between packets.
     public func frames(at url: URL) throws -> VideoFrames? {
-        var formatContext: UnsafeMutablePointer<AVFormatContext>?
-        let openStatus = avformat_open_input(&formatContext, url.path, nil, nil)
+        try frames(at: url, read: MediaRead())
+    }
+
+    package func frames(at url: URL, read: MediaRead) throws -> VideoFrames? {
+        try read.checkCancellation()
+        let (openStatus, openedContext) = read.openInput(path: url.path)
+        var formatContext = openedContext
         guard openStatus >= 0, let context = formatContext else {
+            try read.checkCancellation()
             throw MediaDecodingError.openFailed(url, FFmpegError(code: openStatus))
         }
-        defer { avformat_close_input(&formatContext) }
+        defer { withExtendedLifetime(read) { avformat_close_input(&formatContext) } }
+        try read.checkCancellation()
         let streamInfoStatus = avformat_find_stream_info(context, nil)
+        try read.checkCancellation()
         guard streamInfoStatus >= 0 else {
             throw MediaDecodingError.openFailed(url, FFmpegError(code: streamInfoStatus))
         }
@@ -68,7 +76,7 @@ public struct VideoFrameReader: Sendable {
 
         while av_read_frame(context, packet) >= 0 {
             defer { av_packet_unref(packet) }
-            try Task.checkCancellation()
+            try read.checkCancellation()
             // Frames an edit list cuts are decoded but never shown.
             guard packet.pointee.stream_index == video.pointee.index, packet.pointee.flags & AV_PKT_FLAG_DISCARD == 0 else {
                 continue
@@ -82,6 +90,7 @@ public struct VideoFrameReader: Sendable {
                 keyframeTimes.append(time)
             }
         }
+        try read.checkCancellation()
         return VideoFrames(frameTimes: frameTimes, keyframeTimes: keyframeTimes)
     }
 }
