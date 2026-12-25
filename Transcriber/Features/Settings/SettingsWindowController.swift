@@ -4,21 +4,26 @@ import AppKit
 /// toolbar of panes, the pane's name as the window title, minimize and zoom
 /// dimmed, and the last viewed pane restored.
 final class SettingsWindowController: NSWindowController {
+    enum Pane: String {
+        case general, output, models, llm, shortcuts
+    }
+
     init(viewModel: SettingsViewModel, shortcutsViewModel: ShortcutsViewModel) {
         let tabs = SettingsTabViewController()
-        let panes: [(NSViewController, String)] = [
-            (GeneralSettingsViewController(viewModel: viewModel, title: String(localized: "General")), "gearshape"),
-            (OutputSettingsViewController(viewModel: viewModel, title: String(localized: "Output")), "doc.text"),
-            (ModelsSettingsViewController(viewModel: viewModel, title: String(localized: "Models")), "shippingbox"),
-            (LLMSettingsViewController(viewModel: viewModel, title: String(localized: "LLM")), "sparkles"),
-            (ShortcutsSettingsViewController(viewModel: shortcutsViewModel, title: String(localized: "Shortcuts")), "keyboard"),
+        let panes: [(Pane, NSViewController, String)] = [
+            (.general, GeneralSettingsViewController(viewModel: viewModel, title: String(localized: "General")), "gearshape"),
+            (.output, OutputSettingsViewController(viewModel: viewModel, title: String(localized: "Output")), "doc.text"),
+            (.models, ModelsSettingsViewController(viewModel: viewModel, title: String(localized: "Models")), "shippingbox"),
+            (.llm, LLMSettingsViewController(viewModel: viewModel, title: String(localized: "LLM")), "sparkles"),
+            (.shortcuts, ShortcutsSettingsViewController(viewModel: shortcutsViewModel, title: String(localized: "Shortcuts")), "keyboard"),
         ]
-        for (pane, symbol) in panes {
+        for (id, pane, symbol) in panes {
             // Build the form now so its size is known before the first visit;
             // otherwise that size arrives while the pane loads, and the window
             // snaps to it instead of animating.
             pane.loadViewIfNeeded()
             let item = NSTabViewItem(viewController: pane)
+            item.identifier = id.rawValue
             item.label = pane.title ?? ""
             item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: pane.title)
             tabs.addTabViewItem(item)
@@ -29,6 +34,12 @@ final class SettingsWindowController: NSWindowController {
         window.toolbarStyle = .preference
         super.init(window: window)
         tabs.restoreSelectedPane()
+    }
+
+    func selectPane(_ pane: Pane) {
+        guard let tabs = window?.contentViewController as? SettingsTabViewController,
+              let index = tabs.tabViewItems.firstIndex(where: { $0.identifier as? String == pane.rawValue }) else { return }
+        tabs.selectedTabViewItemIndex = index
     }
 
     @available(*, unavailable)
