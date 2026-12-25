@@ -13,7 +13,7 @@ final class SubtitleQABar: NSView {
     private lazy var nextButton = button(String(localized: "Next"), action: #selector(nextPressed(_:)))
 
     var onClose: () -> Void = {}
-    var onSelectedLine: (Int) -> Void = { _ in }
+    var onStep: (Bool) -> Void = { _ in }
     var onShowThresholds: () -> Void = {}
 
     init(editor: SubtitleEditorViewModel) {
@@ -107,18 +107,8 @@ final class SubtitleQABar: NSView {
         }
     }
 
-    func step(forward: Bool) {
-        let moved = forward ? editor.selectNextQAIssue() : editor.selectPreviousQAIssue()
-        if moved, let index = editor.activeIndex {
-            onSelectedLine(index)
-            refresh()
-        } else {
-            NSSound.beep()
-        }
-    }
-
-    @objc private func previousPressed(_ sender: NSButton) { step(forward: false) }
-    @objc private func nextPressed(_ sender: NSButton) { step(forward: true) }
+    @objc private func previousPressed(_ sender: NSButton) { onStep(false) }
+    @objc private func nextPressed(_ sender: NSButton) { onStep(true) }
     @objc private func thresholdsPressed(_ sender: NSButton) { onShowThresholds() }
     @objc private func donePressed(_ sender: NSButton) { onClose() }
 

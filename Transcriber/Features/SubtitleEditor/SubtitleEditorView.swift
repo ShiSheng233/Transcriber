@@ -60,10 +60,7 @@ final class SubtitleEditorView: NSView {
         qaBar.isHidden = true
         qaBar.onClose = { [weak self] in self?.hideQAReview() }
         qaBar.onShowThresholds = { [weak self] in self?.onShowQAThresholds() }
-        qaBar.onSelectedLine = { [weak self] index in
-            self?.scrollToShow(row: index)
-            self?.onUserSelectedLine(index)
-        }
+        qaBar.onStep = { [weak self] forward in self?.stepQAIssue(forward: forward) }
         buildGrid()
         let editBox = buildEditBox()
         let gridScroll = NSScrollView()
@@ -152,11 +149,21 @@ final class SubtitleEditorView: NSView {
     }
 
     func stepQAIssue(forward: Bool) {
+        if editedTimeField != nil, window?.makeFirstResponder(tableView) != true {
+            return
+        }
         commitPendingText()
         if qaBar.isHidden {
             showQAReview()
         }
-        qaBar.step(forward: forward)
+        let moved = forward ? viewModel.selectNextQAIssue() : viewModel.selectPreviousQAIssue()
+        if moved, let index = viewModel.activeIndex {
+            scrollToShow(row: index)
+            onUserSelectedLine(index)
+            qaBar.refresh()
+        } else {
+            NSSound.beep()
+        }
     }
 
     private func hideQAReview() {
