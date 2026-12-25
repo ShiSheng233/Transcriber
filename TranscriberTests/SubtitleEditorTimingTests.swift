@@ -34,6 +34,16 @@ struct SubtitleEditorTimingTests {
         #expect(editor.lines[1].end == ms(3_500))
     }
 
+    @Test func shiftToPlayheadUsesCommittedTimesEvenWithADraft() {
+        let editor = TestLines.editor()
+        editor.select([1])
+        editor.previewStart(of: 1, to: ms(2_200), movesNeighbours: false)
+        editor.playbackTimeChanged(to: ms(2_500), isPlaying: false)
+        editor.shiftToPlayback()
+        #expect(editor.lines[1] == TestLines.line(2_500, 3_500, "two"))
+        #expect(!editor.hasTimingPreview)
+    }
+
     @Test func shiftingToPlaybackPreservesExactSplitTimes() {
         let editor = TestLines.editor()
         editor.select([0])
