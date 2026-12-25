@@ -5,9 +5,9 @@ import TranscriberCore
 
 public struct StereoPanAnalyzer: Sendable {
     private static let panThreshold = 0.25
-    private static let silenceRMS: Float = 0.001
-    private static let dualEarRMS: Float = 0.01
-    private static let dualEarMaximumCorrelation: Float = 0.35
+    private static let silenceRMS = 0.001
+    private static let dualEarRMS = 0.01
+    private static let dualEarMaximumCorrelation = 0.35
 
     private let timestampHandling: MediaDecoder.TimestampHandling
 
@@ -17,69 +17,150 @@ public struct StereoPanAnalyzer: Sendable {
 
     public func analyze(mediaAt url: URL, segments: [TimedText]) throws -> [TimedText] {
         guard !segments.isEmpty else { return segments }
-        let decoded = try MediaDecoder(timestampHandling: timestampHandling).decodeStereoAudio(at: url)
-        try Task.checkCancellation()
-        guard decoded.isStereo else { return segments }
-        let placed = analyze(left: decoded.left, right: decoded.right, segments: segments)
-        try Task.checkCancellation()
+        let decoder = MediaDecoder(timestampHandling: timestampHandling)
+        var accumulator = CueAccumulator(segments: segments)
+        let isStereo = try decoder.decodeStereoAudio(at: url) { chunk in
+            accumulator.append(left: chunk.left, right: chunk.right)
+        }
+        guard isStereo else { return segments }
+        var placed = accumulator.apply(to: segments)
+
+        // Until EOF, the midpoint of a cue that outlasts the recording is unknown.
+        let truncated = segments.indices.filter {
+            max(0, segments[$0].start.samples) < accumulator.sampleCount && segments[$0].end.samples > accumulator.sampleCount
+        }
+        if !truncated.isEmpty {
+            let tailCues = truncated.map { segments[$0] }
+            var tail = CueAccumulator(segments: tailCues, sampleLimit: accumulator.sampleCount)
+            if try decoder.decodeStereoAudio(at: url, consume: { tail.append(left: $0.left, right: $0.right) }) {
+                for (index, position) in zip(truncated, tail.apply(to: tailCues)) {
+                    placed[index].spatialPlacement = position.spatialPlacement
+                }
+            }
+        }
         return placed
     }
 
     public func analyze(left: [Float], right: [Float], segments: [TimedText]) -> [TimedText] {
-        let sampleCount = min(left.count, right.count)
-        return left.withUnsafeBufferPointer { left in
-            right.withUnsafeBufferPointer { right in
-                segments.map { segment in
-                    var segment = segment
-                    let start = max(0, segment.start.samples)
-                    let end = min(sampleCount, segment.end.samples)
-                    guard start < end, let left = left.baseAddress, let right = right.baseAddress else {
-                        segment.spatialPlacement = nil
-                        return segment
+        var accumulator = CueAccumulator(segments: segments, sampleLimit: min(left.count, right.count))
+        accumulator.append(left: left, right: right)
+        return accumulator.apply(to: segments)
+    }
+
+    private struct CueAccumulator {
+        var sampleCount = 0
+        var cues: [CueEnergy]
+        let pending: [Int]
+        var next = 0
+        var active: [Int] = []
+
+        init(segments: [TimedText], sampleLimit: Int = Int.max) {
+            let cues = segments.map {
+                CueEnergy(start: max(0, $0.start.samples), end: min(sampleLimit, $0.end.samples))
+            }
+            self.cues = cues
+            pending = cues.indices.filter { cues[$0].start < cues[$0].end }.sorted { cues[$0].start < cues[$1].start }
+        }
+
+        mutating func append(left: [Float], right: [Float]) {
+            let chunkEnd = sampleCount + min(left.count, right.count)
+            while next < pending.count, cues[pending[next]].start < chunkEnd {
+                active.append(pending[next])
+                next += 1
+            }
+            left.withUnsafeBufferPointer { left in
+                right.withUnsafeBufferPointer { right in
+                    guard let left = left.baseAddress, let right = right.baseAddress else { return }
+                    active = active.filter { index in
+                        cues[index].add(left: left, right: right, chunkStart: sampleCount, chunkEnd: chunkEnd)
+                        return cues[index].end > chunkEnd
                     }
-                    segment.spatialPlacement = Self.placement(
-                        left: left + start, right: right + start, count: end - start
-                    )
-                    return segment
                 }
+            }
+            sampleCount = chunkEnd
+        }
+
+        func apply(to segments: [TimedText]) -> [TimedText] {
+            zip(segments, cues).map { segment, cue in
+                var segment = segment
+                segment.spatialPlacement = cue.placement
+                return segment
             }
         }
     }
 
-    private static func placement(left: UnsafePointer<Float>, right: UnsafePointer<Float>, count: Int) -> SpatialPlacement {
-        let overall = levels(left: left, right: right, count: count)
-        guard max(overall.left, overall.right) >= silenceRMS else {
-            return SpatialPlacement(startPan: 0, endPan: 0, earChannel: .center)
+    private struct CueEnergy {
+        let start: Int
+        let end: Int
+        var first = Energy()
+        var last = Energy()
+
+        mutating func add(left: UnsafePointer<Float>, right: UnsafePointer<Float>, chunkStart: Int, chunkEnd: Int) {
+            let midpoint = start + max(1, (end - start) / 2)
+            let firstStart = max(start, chunkStart)
+            let firstEnd = min(midpoint, chunkEnd)
+            if firstStart < firstEnd {
+                let offset = firstStart - chunkStart
+                first.add(left: left + offset, right: right + offset, count: firstEnd - firstStart)
+            }
+            let lastStart = max(midpoint, chunkStart)
+            let lastEnd = min(end, chunkEnd)
+            if lastStart < lastEnd {
+                let offset = lastStart - chunkStart
+                last.add(left: left + offset, right: right + offset, count: lastEnd - lastStart)
+            }
         }
-        let ear: SpatialPlacement.EarChannel
-        if overall.pan <= -panThreshold {
-            ear = .left
-        } else if overall.pan >= panThreshold {
-            ear = .right
-        } else if min(overall.left, overall.right) >= dualEarRMS {
-            var dotProduct: Float = 0
-            vDSP_dotpr(left, 1, right, 1, &dotProduct, vDSP_Length(count))
-            let correlation = dotProduct / (Float(count) * overall.left * overall.right)
-            ear = abs(correlation) < dualEarMaximumCorrelation ? .dual : .center
-        } else {
-            ear = .center
+
+        var placement: SpatialPlacement? {
+            let overall = Energy(
+                count: first.count + last.count, leftSquares: first.leftSquares + last.leftSquares,
+                rightSquares: first.rightSquares + last.rightSquares, dotProduct: first.dotProduct + last.dotProduct
+            )
+            guard overall.count > 0 else { return nil }
+            guard overall.isAudible else { return SpatialPlacement(startPan: 0, endPan: 0, earChannel: .center) }
+            let ear: SpatialPlacement.EarChannel
+            if overall.pan <= -panThreshold {
+                ear = .left
+            } else if overall.pan >= panThreshold {
+                ear = .right
+            } else if min(overall.leftRMS, overall.rightRMS) >= dualEarRMS {
+                ear = abs(overall.correlation) < dualEarMaximumCorrelation ? .dual : .center
+            } else {
+                ear = .center
+            }
+            return SpatialPlacement(startPan: first.pan, endPan: last.count > 0 ? last.pan : first.pan, earChannel: ear)
         }
-        let startCount = max(1, count / 2)
-        let endCount = count - startCount
-        let start = levels(left: left, right: right, count: startCount)
-        let end = endCount > 0 ? levels(left: left + startCount, right: right + startCount, count: endCount) : start
-        return SpatialPlacement(startPan: start.pan, endPan: end.pan, earChannel: ear)
     }
 
-    private static func levels(
-        left: UnsafePointer<Float>, right: UnsafePointer<Float>, count: Int
-    ) -> (left: Float, right: Float, pan: Double) {
-        var leftRMS: Float = 0
-        var rightRMS: Float = 0
-        vDSP_rmsqv(left, 1, &leftRMS, vDSP_Length(count))
-        vDSP_rmsqv(right, 1, &rightRMS, vDSP_Length(count))
-        guard max(leftRMS, rightRMS) >= silenceRMS else { return (leftRMS, rightRMS, 0) }
-        let pan = Double((rightRMS - leftRMS) / (rightRMS + leftRMS))
-        return (leftRMS, rightRMS, min(max(pan, -1), 1))
+    private struct Energy {
+        var count = 0
+        var leftSquares = 0.0
+        var rightSquares = 0.0
+        var dotProduct = 0.0
+
+        mutating func add(left: UnsafePointer<Float>, right: UnsafePointer<Float>, count: Int) {
+            var leftSquares: Float = 0
+            var rightSquares: Float = 0
+            var dotProduct: Float = 0
+            let length = vDSP_Length(count)
+            vDSP_svesq(left, 1, &leftSquares, length)
+            vDSP_svesq(right, 1, &rightSquares, length)
+            vDSP_dotpr(left, 1, right, 1, &dotProduct, length)
+            self.count += count
+            self.leftSquares += Double(leftSquares)
+            self.rightSquares += Double(rightSquares)
+            self.dotProduct += Double(dotProduct)
+        }
+
+        var leftRMS: Double { count > 0 ? sqrt(leftSquares / Double(count)) : 0 }
+        var rightRMS: Double { count > 0 ? sqrt(rightSquares / Double(count)) : 0 }
+        var isAudible: Bool { max(leftRMS, rightRMS) >= silenceRMS }
+        var correlation: Double { dotProduct / sqrt(leftSquares * rightSquares) }
+        var pan: Double {
+            let left = leftRMS
+            let right = rightRMS
+            guard max(left, right) >= silenceRMS else { return 0 }
+            return min(max((right - left) / (right + left), -1), 1)
+        }
     }
 }
