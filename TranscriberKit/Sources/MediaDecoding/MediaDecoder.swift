@@ -155,6 +155,11 @@ public struct MediaDecoder: Sendable {
         var output = Output(resampler: resampler, timeBase: input.timeBase, padding: seek == nil ? padding(for: input) : nil)
         var firstFrame = true
         try readFrames(from: input) { frame in
+            try output.appendLeadingSilence(before: frame, inPiecesOf: Self.defaultChunkSize) { output in
+                output.discardSamples(before: range.lowerBound)
+                return output.samples.count < range.count
+            }
+            guard output.samples.count < range.count else { return false }
             if let seek {
                 let timestamp = frame.pointee.best_effort_timestamp
                 let (relative, overflow) = timestamp.subtractingReportingOverflow(seek.timestamp)
@@ -199,11 +204,18 @@ public struct MediaDecoder: Sendable {
     ) throws -> Output {
         let resampler = AudioResampler(followsTimestamps: timestampHandling == .followTimestamps, maximumSamples: prefetchBudget?.samples)
         var output = Output(resampler: resampler, timeBase: input.timeBase, padding: padding(for: input))
-        try readFrames(from: input) { frame in
-            try output.append(frame)
+        func deliverFullPiece(of output: inout Output) throws {
             if let chunkSize, output.samples.count >= chunkSize {
                 try consume(output.takeSamples())
             }
+        }
+        try readFrames(from: input) { frame in
+            try output.appendLeadingSilence(before: frame, inPiecesOf: chunkSize ?? .max) { output in
+                try deliverFullPiece(of: &output)
+                return true
+            }
+            try output.append(frame)
+            try deliverFullPiece(of: &output)
             return true
         }
         try output.resampler.flush(into: &output.samples)
@@ -282,10 +294,6 @@ public struct MediaDecoder: Sendable {
 
         mutating func append(_ frame: UnsafeMutablePointer<AVFrame>, recordsJumps: Bool = true) throws {
             let timestamp = frame.pointee.best_effort_timestamp
-            if let padding {
-                self.padding = nil
-                try appendSilence(padding.leadingSampleCount(firstFrameAt: timestamp))
-            }
             if recordsJumps, timestamp != AudioResampler.noTimestamp, frame.pointee.sample_rate > 0 {
                 let startSeconds = Double(timestamp) * av_q2d(timeBase)
                 let durationSeconds = Double(frame.pointee.nb_samples) / Double(frame.pointee.sample_rate)
@@ -304,11 +312,27 @@ public struct MediaDecoder: Sendable {
             try resampler.resample(frame, timeBase: timeBase, into: &samples)
         }
 
-        private mutating func appendSilence(_ count: Int) throws {
-            if let limit = resampler.maximumSamples, count > limit - samples.count {
-                throw AudioResampler.SampleLimitExceeded.exceeded
+        /// Before the first frame, adds the silence `padding` calls for, filling
+        /// `samples` to at most `pieceSize` at a time. `afterPiece` may take
+        /// samples out, and returns `false` when no more are wanted.
+        mutating func appendLeadingSilence(
+            before frame: UnsafeMutablePointer<AVFrame>,
+            inPiecesOf pieceSize: Int,
+            afterPiece: (inout Output) throws -> Bool
+        ) throws {
+            guard let padding else { return }
+            self.padding = nil
+            var remaining = padding.leadingSampleCount(firstFrameAt: frame.pointee.best_effort_timestamp)
+            while remaining > 0 {
+                try Task.checkCancellation()
+                let count = min(remaining, max(pieceSize - samples.count, 1))
+                if let limit = resampler.maximumSamples, count > limit - samples.count {
+                    throw AudioResampler.SampleLimitExceeded.exceeded
+                }
+                samples.append(contentsOf: repeatElement(0, count: count))
+                remaining -= count
+                if try !afterPiece(&self) { return }
             }
-            samples.append(contentsOf: repeatElement(0, count: count))
         }
     }
 
@@ -415,7 +439,8 @@ private final class MediaInput {
 
     var durationSeconds: Double? {
         if streamDuration > 0 {
-            return Double(streamDuration) * av_q2d(timeBase)
+            let delay = AudioTime(samples: leadingSampleCount(firstFrameAt: AudioResampler.noTimestamp))
+            return delay.seconds + Double(streamDuration) * av_q2d(timeBase)
         }
         let containerDuration = formatContext.pointee.duration
         return containerDuration > 0 ? Double(containerDuration) / Double(AV_TIME_BASE) : nil
