@@ -37,7 +37,7 @@ struct ChunkTranscriber: Sendable {
             guard !spans.isEmpty else { return ([], .zero) }
 
             // Rejoining adjacent spans would undo cuts made at probability dips.
-            let groups = decodesSpansSeparately ? spans.map { [$0] } : [spans]
+            let groups = decodesSpansSeparately ? Self.retrySpeechGroups(spans, sampleCount: samples.count) : [spans]
             let decodingSettings = segmentGenerator.decoder.windowDecoder.settings
             var generator = SeededRandomNumberGenerator(seed: samplingSeed &+ UInt64(chunk.index))
             var result: PassResult = ([], .zero)
@@ -65,6 +65,14 @@ struct ChunkTranscriber: Sendable {
             }
             return result
         }, vadSettings: voiceActivityDetector.settings, alignmentSentinel: alignmentSentinel)
+    }
+
+    static func retrySpeechGroups(_ spans: [SpeechSpan], sampleCount: Int) -> [[SpeechSpan]] {
+        let signalEnd = AudioTime(samples: sampleCount)
+        return spans.compactMap { span in
+            let duration = min(span.end, signalEnd) - max(span.start, .zero)
+            return duration.samples >= LogMelSpectrogram.minimumWholeSignalSampleCount ? [span] : nil
+        }
     }
 
     /// - Parameter dropsRepetitionLoops: leave out text still repetitive

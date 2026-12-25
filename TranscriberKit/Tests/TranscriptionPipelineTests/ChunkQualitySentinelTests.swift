@@ -9,6 +9,13 @@ struct ChunkQualitySentinelTests {
     private static let chunk = AudioChunk(index: 1, startSeconds: 2, endSeconds: 22)
     private static let samples = [Float](repeating: 0, count: 22 * AudioTime.sampleRate)
 
+    @Test func retrySkipsSpansTooShortForSpectrogramPadding() {
+        let short = SpeechSpan(start: .zero, end: AudioTime(samples: 40))
+        let exact = SpeechSpan(start: AudioTime(samples: 40), end: AudioTime(samples: 81))
+        let clipped = SpeechSpan(start: AudioTime(samples: 81), end: AudioTime(samples: 320))
+        #expect(ChunkTranscriber.retrySpeechGroups([short, exact, clipped], sampleCount: 121) == [[exact]])
+    }
+
     @Test func missingTextIncludesEmptyAndWhitespaceOnlyOutput() {
         for segments in [[], [cue(end: 15, text: " \t　\n")]] {
             let assessment = assess(segments)
