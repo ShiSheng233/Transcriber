@@ -194,7 +194,7 @@ mlx-whisper 是 OpenAI `whisper/decoding.py`、`transcribe.py` 的近乎逐行�
 
 音频解码选定第一条音轨后，把其余流标记为丢弃，让支持的 demuxer 跳过非目标包的读取或处理。重采样复用 s16 和 Float 缓冲，用 Accelerate 批量转换样本。
 
-**时间戳空洞**（参照 WhisperJAV v1.9.4 实测）：有些文件的 AAC 包声称几秒时长、实际只有 64 ms 声音，原版把帧首尾相接，空洞之后的字幕全部提前（WhisperJAV 在一部 2 小时的片子上测到末尾偏 10 s，40 部里有 4 部）。默认按时间戳解码，等价于 FFmpeg 的 `aresample=async=1`：前后帧时间差超过 0.1 s（swresample 的 `min_hard_comp`）时补静音或裁掉重叠，小于它不动，所以没有空洞的文件逐样本不变（对拍 fixture 与 6 个 MOV/AAC 实测一致）。每处跳变写进活动日志。`--join-frames`（CLI）恢复原版行为。
+**时间戳空洞**（参照 WhisperJAV v1.9.4 实测）：有些文件的 AAC 包声称几秒时长、实际只有 64 ms 声音，原版把帧首尾相接，空洞之后的字幕全部提前（WhisperJAV 在一部 2 小时的片子上测到末尾偏 10 s，40 部里有 4 部）。默认按时间戳解码，等价于 FFmpeg 的 `aresample=async=1`：前后帧时间差超过 0.1 s（swresample 的 `min_hard_comp`）时补静音或裁掉重叠，小于它不动，所以没有空洞的文件逐样本不变（对拍 fixture 与 6 个 MOV/AAC 实测一致）。每处跳变写进活动日志。音轨晚于文件起点（画面）开始时，开头同样补静音（作用同 `first_pts=0`）：长度为音频流 `start_time` 减文件 `start_time`（播放器的零点），不设 0.1 s 阈值；不直接用首帧时间戳，因为编解码器延迟会让它偏后（WMA 偏 92 ms），只有首帧比流起点晚超过 0.1 s 时才按首帧算。`--join-frames`（CLI）恢复原版行为。
 
 ## 6. 模型
 
