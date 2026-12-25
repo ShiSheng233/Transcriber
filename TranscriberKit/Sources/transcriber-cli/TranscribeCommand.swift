@@ -35,6 +35,9 @@ struct TranscribeCommand: AsyncParsableCommand {
     @Flag(inversion: .prefixedNo, help: "Use ASMR VAD before Cohere Transcribe 2 word alignment (off by default).")
     var vad: Bool?
 
+    @Flag(name: .customLong("enhance-vad"), help: "Enhance audio for speech detection only; recognition keeps raw audio.")
+    var enhanceVAD = false
+
     @Flag(help: "Enable whisper.cpp flash attention (faster, less faithful timestamps).")
     var flashAttention = false
 
@@ -136,7 +139,8 @@ struct TranscribeCommand: AsyncParsableCommand {
                 repairsLoopingLines: repairLoops,
                 dropsFillerLines: dropFillers,
                 fixesTiming: fixTiming
-            )
+            ),
+            enhanceAudioForVAD: enhanceVAD
         )
         var subtitleWriter = BatchSubtitleWriter()
         for input in inputs {

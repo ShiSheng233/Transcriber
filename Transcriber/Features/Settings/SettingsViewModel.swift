@@ -149,6 +149,10 @@ final class SettingsViewModel {
         store.update { $0.concurrentChunkCount = min(max(count, range.lowerBound), range.upperBound) }
     }
 
+    func setEnhanceAudioForVAD(_ isEnabled: Bool) {
+        store.update { $0.enhanceAudioForVAD = isEnabled }
+    }
+
     func setFilter(_ option: WritableKeyPath<SubtitleFilterSettings, Bool>, isEnabled: Bool) {
         store.update { $0.filter[keyPath: option] = isEnabled }
     }

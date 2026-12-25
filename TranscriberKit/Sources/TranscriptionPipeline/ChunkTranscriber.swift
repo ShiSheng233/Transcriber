@@ -10,7 +10,7 @@ import WhisperDecoding
 struct ChunkTranscriber: Sendable {
     typealias PassResult = (segments: [TimedText], speechSpans: [SpeechSpan])
     typealias TranscribePass = @Sendable (
-        _ chunk: AudioChunk, _ samples: [Float], _ dropsRepetitionLoops: Bool, _ vadSettings: VADSettings,
+        _ chunk: AudioChunk, _ samples: [Float], _ vadSamples: [Float], _ dropsRepetitionLoops: Bool, _ vadSettings: VADSettings,
         _ decodesSpansSeparately: Bool
     ) throws -> PassResult
 
@@ -32,8 +32,8 @@ struct ChunkTranscriber: Sendable {
         spectrogram: LogMelSpectrogram, samplingSeed: UInt64,
         alignmentSentinel: ChunkQualitySentinel.Settings? = nil
     ) {
-        self.init(transcribePass: { chunk, samples, dropsRepetitionLoops, settings, decodesSpansSeparately in
-            let spans = try voiceActivityDetector.speechSpans(in: samples, settings: settings)
+        self.init(transcribePass: { chunk, samples, vadSamples, dropsRepetitionLoops, settings, decodesSpansSeparately in
+            let spans = try voiceActivityDetector.speechSpans(in: vadSamples, settings: settings)
             guard !spans.isEmpty else { return ([], []) }
 
             // Rejoining adjacent spans would undo cuts made at probability dips.
@@ -86,13 +86,17 @@ struct ChunkTranscriber: Sendable {
 
     /// - Parameter dropsRepetitionLoops: leave out text still repetitive
     ///   after every temperature (`SubtitleFilterSettings`).
-    func transcribe(_ chunk: AudioChunk, of samples: [Float], dropsRepetitionLoops: Bool) throws -> [TimedText] {
-        let chunkSamples = Array(samples[chunk.sampleRange(inAudioOfLength: samples.count)])
+    func transcribe(
+        _ chunk: AudioChunk, of samples: [Float], vadSamples: [Float]? = nil, dropsRepetitionLoops: Bool
+    ) throws -> [TimedText] {
+        let range = chunk.sampleRange(inAudioOfLength: samples.count)
+        let chunkSamples = Array(samples[range])
         guard !chunkSamples.isEmpty else {
             return []
         }
 
-        let original = try transcribePass(chunk, chunkSamples, dropsRepetitionLoops, vadSettings, false)
+        let chunkVADSamples = vadSamples.map { Array($0[range]) } ?? chunkSamples
+        let original = try transcribePass(chunk, chunkSamples, chunkVADSamples, dropsRepetitionLoops, vadSettings, false)
         guard let alignmentSentinel, ChunkQualitySentinel.assess(
             segments: original.segments, speechSpans: original.speechSpans, settings: alignmentSentinel
         ).isCollapsed else {
@@ -101,7 +105,7 @@ struct ChunkTranscriber: Sendable {
 
         try Task.checkCancellation()
         let tighter = ChunkQualitySentinel.tighterVADSettings(from: vadSettings)
-        let retry = try transcribePass(chunk, chunkSamples, dropsRepetitionLoops, tighter, true)
+        let retry = try transcribePass(chunk, chunkSamples, chunkVADSamples, dropsRepetitionLoops, tighter, true)
         return ChunkQualitySentinel.chooseBetter(
             original: original.segments, originalSpeechSpans: original.speechSpans,
             retry: retry.segments, retrySpeechSpans: retry.speechSpans, settings: alignmentSentinel

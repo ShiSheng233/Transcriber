@@ -23,7 +23,7 @@ struct BlockedMediaTests {
         let media = directory.appendingPathComponent("blocked.wav")
         try #require(mkfifo(media.path, S_IRUSR | S_IWUSR) == 0)
         let engine = TranscriptionEngine { _, _ in
-            TranscriptionPipeline(vadModel: nil, settings: .chickenRice) { _ in
+            TranscriptionPipeline(vadModel: nil, settings: .chickenRice) { _, _ in
                 Issue.record("Recognition must not start when no media bytes are available")
                 throw CancellationError()
             }

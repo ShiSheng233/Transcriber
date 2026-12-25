@@ -32,6 +32,7 @@ struct AppSettings: Codable, Equatable {
     var cohereVADEnabled: Bool
     var backend: EngineSettings.Backend
     var concurrentChunkCount: Int
+    var enhanceAudioForVAD: Bool
     /// Bounds of the Chunks at once slider. Preserve intermediate legacy values.
     static let concurrentChunkRange = 1...32
     /// Optional removal of likely-wrong subtitles; all off by default.
@@ -48,6 +49,7 @@ struct AppSettings: Codable, Equatable {
         cohereVADEnabled: false,
         backend: .whisperCpp,
         concurrentChunkCount: 4,
+        enhanceAudioForVAD: false,
         filter: .none,
         formats: [.srt, .vtt, .lrc],
         outputDirectory: nil,
@@ -73,6 +75,7 @@ struct AppSettings: Codable, Equatable {
                 concurrentChunkCount: concurrentChunkCount
             ),
             filter: filter,
+            enhanceAudioForVAD: enhanceAudioForVAD,
             output: OutputSettings(formats: formats, directory: outputDirectory),
             llm: languageModel
         )
@@ -96,6 +99,7 @@ extension AppSettings {
         backend = (try? container.decode(EngineSettings.Backend.self, forKey: .backend)) ?? defaults.backend
         let count = (try? container.decode(Int.self, forKey: .concurrentChunkCount)) ?? defaults.concurrentChunkCount
         concurrentChunkCount = min(max(count, Self.concurrentChunkRange.lowerBound), Self.concurrentChunkRange.upperBound)
+        enhanceAudioForVAD = (try? container.decode(Bool.self, forKey: .enhanceAudioForVAD)) ?? defaults.enhanceAudioForVAD
         filter = (try? container.decode(SubtitleFilterSettings.self, forKey: .filter)) ?? defaults.filter
         if let saved = try? container.decode([String].self, forKey: .formats) {
             formats = SubtitleFormat.allCases.filter { saved.contains($0.rawValue) }
