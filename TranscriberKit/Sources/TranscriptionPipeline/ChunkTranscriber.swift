@@ -8,10 +8,64 @@ import WhisperDecoding
 /// times mapped back), then infer.py's collection into millisecond segments
 /// shifted by the chunk start and kept inside the chunk.
 struct ChunkTranscriber: Sendable {
-    let voiceActivityDetector: VoiceActivityDetector
-    let segmentGenerator: SegmentGenerator
-    let spectrogram: LogMelSpectrogram
-    let samplingSeed: UInt64
+    typealias PassResult = (segments: [TimedText], speechDuration: AudioTime)
+    typealias TranscribePass = @Sendable (
+        _ chunk: AudioChunk, _ samples: [Float], _ dropsRepetitionLoops: Bool, _ vadSettings: VADSettings,
+        _ decodesSpansSeparately: Bool
+    ) throws -> PassResult
+
+    private let transcribePass: TranscribePass
+    private let vadSettings: VADSettings
+    private let alignmentSentinel: ChunkQualitySentinel.Settings?
+
+    init(
+        transcribePass: @escaping TranscribePass, vadSettings: VADSettings,
+        alignmentSentinel: ChunkQualitySentinel.Settings? = nil
+    ) {
+        self.transcribePass = transcribePass
+        self.vadSettings = vadSettings
+        self.alignmentSentinel = alignmentSentinel
+    }
+
+    init(
+        voiceActivityDetector: VoiceActivityDetector, segmentGenerator: SegmentGenerator,
+        spectrogram: LogMelSpectrogram, samplingSeed: UInt64,
+        alignmentSentinel: ChunkQualitySentinel.Settings? = nil
+    ) {
+        self.init(transcribePass: { chunk, samples, dropsRepetitionLoops, settings, decodesSpansSeparately in
+            let spans = try voiceActivityDetector.speechSpans(in: samples, settings: settings)
+            guard !spans.isEmpty else { return ([], .zero) }
+
+            // Rejoining adjacent spans would undo cuts made at probability dips.
+            let groups = decodesSpansSeparately ? spans.map { [$0] } : [spans]
+            let decodingSettings = segmentGenerator.decoder.windowDecoder.settings
+            var generator = SeededRandomNumberGenerator(seed: samplingSeed &+ UInt64(chunk.index))
+            var result: PassResult = ([], .zero)
+            for speech in groups {
+                try Task.checkCancellation()
+                let timeline = SpeechTimeline(spans: speech)
+                let signal = SpeechTimeline.joinedSpeech(from: samples, spans: speech)
+                result.speechDuration = result.speechDuration + AudioTime(samples: signal.count)
+                let features = spectrogram.features(for: signal)
+                var decoded = try segmentGenerator.segments(for: features, generator: &generator)
+                if dropsRepetitionLoops {
+                    decoded.removeAll { $0.isRepetitionLoop(decodingSettings) }
+                }
+
+                result.segments += decoded.compactMap { segment in
+                    let start = timeline.originalTime(segment.start, isEnd: false)
+                    let end = timeline.originalTime(segment.end, isEnd: true)
+                    return Self.collected(start: start, end: end, text: segment.text, in: chunk)
+                        .map { line in
+                            var line = line
+                            line.confidence = segment.confidence(settings: decodingSettings)
+                            return line
+                        }
+                }
+            }
+            return result
+        }, vadSettings: voiceActivityDetector.settings, alignmentSentinel: alignmentSentinel)
+    }
 
     /// - Parameter dropsRepetitionLoops: leave out text still repetitive
     ///   after every temperature (`SubtitleFilterSettings`).
@@ -21,35 +75,25 @@ struct ChunkTranscriber: Sendable {
             return []
         }
 
-        let speech = try voiceActivityDetector.speechSpans(in: chunkSamples)
-        guard !speech.isEmpty else {
-            return []  // faster-whisper decodes an empty signal: no segments
-        }
-        let timeline = SpeechTimeline(spans: speech)
-        let features = spectrogram.features(for: SpeechTimeline.joinedSpeech(from: chunkSamples, spans: speech))
-        var generator = SeededRandomNumberGenerator(seed: samplingSeed &+ UInt64(chunk.index))
-        var decoded = try segmentGenerator.segments(for: features, generator: &generator)
-        if dropsRepetitionLoops {
-            let decodingSettings = segmentGenerator.decoder.windowDecoder.settings
-            decoded.removeAll { $0.isRepetitionLoop(decodingSettings) }
+        let original = try transcribePass(chunk, chunkSamples, dropsRepetitionLoops, vadSettings, false)
+        guard let alignmentSentinel, ChunkQualitySentinel.assess(
+            segments: original.segments, speechDuration: original.speechDuration, settings: alignmentSentinel
+        ).isCollapsed else {
+            return original.segments
         }
 
-        let decodingSettings = segmentGenerator.decoder.windowDecoder.settings
-        return decoded.compactMap { segment in
-            let start = timeline.originalTime(segment.start, isEnd: false)
-            let end = timeline.originalTime(segment.end, isEnd: true)
-            return collected(start: start, end: end, text: segment.text, in: chunk)
-                .map { line in
-                    var line = line
-                    line.confidence = segment.confidence(settings: decodingSettings)
-                    return line
-                }
-        }
+        try Task.checkCancellation()
+        let tighter = ChunkQualitySentinel.tighterVADSettings(from: vadSettings)
+        let retry = try transcribePass(chunk, chunkSamples, dropsRepetitionLoops, tighter, true)
+        return ChunkQualitySentinel.chooseBetter(
+            original: original.segments, originalSpeechDuration: original.speechDuration,
+            retry: retry.segments, retrySpeechDuration: retry.speechDuration, settings: alignmentSentinel
+        )
     }
 
     /// infer.py `_transcribe_smart_chunks`: `chunk_offset_ms + int(round(t * 1000))`,
     /// dropped when it starts at or after the chunk end, clipped to the chunk end.
-    private func collected(start: Double, end: Double, text: String, in chunk: AudioChunk) -> TimedText? {
+    private static func collected(start: Double, end: Double, text: String, in chunk: AudioChunk) -> TimedText? {
         let chunkEnd = chunk.endBoundary
         let segmentStart = chunk.startOffset + Self.milliseconds(start)
         let segmentEnd = min(chunk.startOffset + Self.milliseconds(end), chunkEnd)
