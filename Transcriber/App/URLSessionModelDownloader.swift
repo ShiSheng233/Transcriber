@@ -64,10 +64,8 @@ actor URLSessionModelDownloader: ModelDownloading {
         // ModelCatalog scans for model.json, so publish it only after the assets are in place.
         let folder = directory.appendingPathComponent(model.id, isDirectory: true)
         let destination = folder.appendingPathComponent(ModelCatalog.configurationFileName)
-        if !Self.isFile(destination) {
-            try manager.createDirectory(at: folder, withIntermediateDirectories: true)
-            try Data(contentsOf: manifest).write(to: destination, options: .atomic)
-        }
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(contentsOf: manifest).write(to: destination, options: .atomic)
     }
 
     nonisolated private static func isFile(_ url: URL) -> Bool {

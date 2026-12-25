@@ -54,6 +54,19 @@ final class URLSessionModelDownloaderTests {
         #expect(ModelCatalog.scan(modelsDirectory).models.map(\.id) == [model.id])
     }
 
+    @Test func replacesAnInvalidManifestWithTheCanonicalManifest() async throws {
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("invalid JSON".utf8).write(to: installedManifest)
+        let manifestDestination = installedManifest
+        let downloader = URLSessionModelDownloader { _, partial, _ in
+            #expect(try Data(contentsOf: manifestDestination) == Data("invalid JSON".utf8))
+            try Data("abc".utf8).write(to: partial)
+        }
+        try await runInstall(downloader)
+        #expect(try Data(contentsOf: installedManifest) == Data(contentsOf: manifest))
+        #expect(ModelCatalog.scan(modelsDirectory).models.map(\.id) == [model.id])
+    }
+
     @Test func aWrongHashLeavesNoPartialFileOrDiscoverableModel() async throws {
         let downloader = URLSessionModelDownloader { _, partial, _ in
             try Data("bad".utf8).write(to: partial)
