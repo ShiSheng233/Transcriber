@@ -41,8 +41,22 @@ public enum ChunkQualitySentinel {
     public static func assess(
         segments: [TimedText], speechDuration: AudioTime, settings: Settings = .default
     ) -> Assessment {
+        assess(segments: segments, speechDuration: speechDuration, speechSpans: nil, settings: settings)
+    }
+
+    public static func assess(
+        segments: [TimedText], speechSpans: [SpeechSpan], settings: Settings = .default
+    ) -> Assessment {
+        let speech = merged(speechSpans)
+        return assess(segments: segments, speechDuration: duration(of: speech), speechSpans: speech, settings: settings)
+    }
+
+    private static func assess(
+        segments: [TimedText], speechDuration: AudioTime, speechSpans: [SpeechSpan]?, settings: Settings
+    ) -> Assessment {
         var characterCount = 0
         var cueDuration = AudioTime.zero
+        var cueSpans: [SpeechSpan] = []
         var degenerateCount = 0
         for segment in segments {
             let count = segment.text.count { !$0.isWhitespace }
@@ -50,13 +64,17 @@ public enum ChunkQualitySentinel {
             characterCount += count
             let duration = segment.end - segment.start
             cueDuration = cueDuration + max(duration, .zero)
+            if speechSpans != nil, duration > .zero {
+                cueSpans.append(SpeechSpan(start: segment.start, end: segment.end))
+            }
             if duration <= .zero || duration.seconds < settings.minimumCueDurationSeconds {
                 degenerateCount += 1
             }
         }
 
-        let coverage = speechDuration > .zero ? cueDuration.seconds / speechDuration.seconds : 0
-        let characterRate = cueDuration > .zero ? Double(characterCount) / cueDuration.seconds
+        let coveredDuration = speechSpans.map { coveredSpeechDuration(cueSpans: cueSpans, speechSpans: $0) } ?? cueDuration
+        let coverage = speechDuration > .zero ? coveredDuration.seconds / speechDuration.seconds : 0
+        let characterRate = coveredDuration > .zero ? Double(characterCount) / coveredDuration.seconds
             : (characterCount > 0 ? Double.infinity : 0)
         var reasons: [CollapseReason] = []
         if speechDuration.seconds >= settings.minimumEvaluatedSpeechDurationSeconds {
@@ -75,6 +93,40 @@ public enum ChunkQualitySentinel {
             collapseReasons: reasons, coverageRatio: coverage,
             charactersPerSecond: characterRate, nonEmptyCharacterCount: characterCount
         )
+    }
+
+    private static func merged(_ spans: [SpeechSpan]) -> [SpeechSpan] {
+        var result: [SpeechSpan] = []
+        for span in spans.sorted(by: { $0.start < $1.start }) where span.end > span.start {
+            if let previous = result.last, span.start <= previous.end {
+                result[result.count - 1].end = max(span.end, previous.end)
+            } else {
+                result.append(span)
+            }
+        }
+        return result
+    }
+
+    private static func duration(of spans: [SpeechSpan]) -> AudioTime {
+        spans.reduce(.zero) { $0 + $1.duration }
+    }
+
+    private static func coveredSpeechDuration(cueSpans: [SpeechSpan], speechSpans: [SpeechSpan]) -> AudioTime {
+        var covered = AudioTime.zero
+        let cues = merged(cueSpans)
+        var cueIndex = 0
+        var speechIndex = 0
+        while cueIndex < cues.count, speechIndex < speechSpans.count {
+            let cue = cues[cueIndex]
+            let speech = speechSpans[speechIndex]
+            covered = covered + max(.zero, min(cue.end, speech.end) - max(cue.start, speech.start))
+            if cue.end < speech.end {
+                cueIndex += 1
+            } else {
+                speechIndex += 1
+            }
+        }
+        return covered
     }
 
     private static let minimumRetrySilence = AudioTime(milliseconds: 100)
@@ -101,6 +153,28 @@ public enum ChunkQualitySentinel {
         let first = assess(segments: original, speechDuration: originalSpeechDuration, settings: settings)
         // A tighter VAD pass must not improve its score just by dropping speech.
         let second = assess(segments: retry, speechDuration: max(originalSpeechDuration, retrySpeechDuration), settings: settings)
+        return chooseBetter(original: original, retry: retry, first: first, second: second, settings: settings)
+    }
+
+    public static func chooseBetter(
+        original: [TimedText], originalSpeechSpans: [SpeechSpan],
+        retry: [TimedText], retrySpeechSpans: [SpeechSpan],
+        settings: Settings = .default
+    ) -> [TimedText] {
+        let originalSpeech = merged(originalSpeechSpans)
+        let retrySpeech = merged(retrySpeechSpans)
+        let originalDuration = duration(of: originalSpeech)
+        let first = assess(segments: original, speechDuration: originalDuration, speechSpans: originalSpeech, settings: settings)
+        let second = assess(
+            segments: retry, speechDuration: max(originalDuration, duration(of: retrySpeech)),
+            speechSpans: retrySpeech, settings: settings
+        )
+        return chooseBetter(original: original, retry: retry, first: first, second: second, settings: settings)
+    }
+
+    private static func chooseBetter(
+        original: [TimedText], retry: [TimedText], first: Assessment, second: Assessment, settings: Settings
+    ) -> [TimedText] {
         guard second.nonEmptyCharacterCount > 0 else { return original }
         if first.isCollapsed != second.isCollapsed {
             return first.isCollapsed ? retry : original

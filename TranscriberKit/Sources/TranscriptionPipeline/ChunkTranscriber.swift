@@ -8,7 +8,7 @@ import WhisperDecoding
 /// times mapped back), then infer.py's collection into millisecond segments
 /// shifted by the chunk start and kept inside the chunk.
 struct ChunkTranscriber: Sendable {
-    typealias PassResult = (segments: [TimedText], speechDuration: AudioTime)
+    typealias PassResult = (segments: [TimedText], speechSpans: [SpeechSpan])
     typealias TranscribePass = @Sendable (
         _ chunk: AudioChunk, _ samples: [Float], _ dropsRepetitionLoops: Bool, _ vadSettings: VADSettings,
         _ decodesSpansSeparately: Bool
@@ -34,25 +34,24 @@ struct ChunkTranscriber: Sendable {
     ) {
         self.init(transcribePass: { chunk, samples, dropsRepetitionLoops, settings, decodesSpansSeparately in
             let spans = try voiceActivityDetector.speechSpans(in: samples, settings: settings)
-            guard !spans.isEmpty else { return ([], .zero) }
+            guard !spans.isEmpty else { return ([], []) }
 
             // Rejoining adjacent spans would undo cuts made at probability dips.
             let groups = decodesSpansSeparately ? Self.retrySpeechGroups(spans, sampleCount: samples.count) : [spans]
             let decodingSettings = segmentGenerator.decoder.windowDecoder.settings
             var generator = SeededRandomNumberGenerator(seed: samplingSeed &+ UInt64(chunk.index))
-            var result: PassResult = ([], .zero)
+            var segments: [TimedText] = []
             for speech in groups {
                 try Task.checkCancellation()
                 let timeline = SpeechTimeline(spans: speech)
                 let signal = SpeechTimeline.joinedSpeech(from: samples, spans: speech)
-                result.speechDuration = result.speechDuration + AudioTime(samples: signal.count)
                 let features = spectrogram.features(for: signal)
                 var decoded = try segmentGenerator.segments(for: features, generator: &generator)
                 if dropsRepetitionLoops {
                     decoded.removeAll { $0.isRepetitionLoop(decodingSettings) }
                 }
 
-                result.segments += decoded.compactMap { segment in
+                segments += decoded.compactMap { segment in
                     let start = timeline.originalTime(segment.start, isEnd: false)
                     let end = timeline.originalTime(segment.end, isEnd: true)
                     return Self.collected(
@@ -66,7 +65,14 @@ struct ChunkTranscriber: Sendable {
                         }
                 }
             }
-            return result
+            let offset = chunk.startOffset
+            let endBoundary = min(chunk.endBoundary, offset + AudioTime(samples: samples.count))
+            let fileSpeech = spans.compactMap { span -> SpeechSpan? in
+                let start = max(offset, offset + span.start)
+                let end = min(endBoundary, offset + span.end)
+                return start < end ? SpeechSpan(start: start, end: end) : nil
+            }
+            return (segments, fileSpeech)
         }, vadSettings: voiceActivityDetector.settings, alignmentSentinel: alignmentSentinel)
     }
 
@@ -88,7 +94,7 @@ struct ChunkTranscriber: Sendable {
 
         let original = try transcribePass(chunk, chunkSamples, dropsRepetitionLoops, vadSettings, false)
         guard let alignmentSentinel, ChunkQualitySentinel.assess(
-            segments: original.segments, speechDuration: original.speechDuration, settings: alignmentSentinel
+            segments: original.segments, speechSpans: original.speechSpans, settings: alignmentSentinel
         ).isCollapsed else {
             return original.segments
         }
@@ -97,8 +103,8 @@ struct ChunkTranscriber: Sendable {
         let tighter = ChunkQualitySentinel.tighterVADSettings(from: vadSettings)
         let retry = try transcribePass(chunk, chunkSamples, dropsRepetitionLoops, tighter, true)
         return ChunkQualitySentinel.chooseBetter(
-            original: original.segments, originalSpeechDuration: original.speechDuration,
-            retry: retry.segments, retrySpeechDuration: retry.speechDuration, settings: alignmentSentinel
+            original: original.segments, originalSpeechSpans: original.speechSpans,
+            retry: retry.segments, retrySpeechSpans: retry.speechSpans, settings: alignmentSentinel
         )
     }
 

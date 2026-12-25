@@ -8,6 +8,7 @@ struct ChunkQualitySentinelTests {
     private static let originalVAD = ChickenRiceDefaults.vad
     private static let chunk = AudioChunk(index: 1, startSeconds: 2, endSeconds: 22)
     private static let samples = [Float](repeating: 0, count: 22 * AudioTime.sampleRate)
+    private static let speechSpans = [SpeechSpan(start: chunk.startOffset, end: chunk.endBoundary)]
 
     @Test func retrySkipsSpansTooShortForSpectrogramPadding() {
         let short = SpeechSpan(start: .zero, end: AudioTime(samples: 40))
@@ -38,6 +39,28 @@ struct ChunkQualitySentinelTests {
         let assessment = assess([cue(end: 0.2, text: "はい")])
         #expect(assessment.collapseReasons == [.lowCoverage(ratio: 0.01)])
         #expect(assessment.charactersPerSecond == 10)
+    }
+
+    @Test func aLongSilentGapDoesNotHideCollapseOrInflateTheRetryScore() throws {
+        let speech = [
+            SpeechSpan(start: AudioTime(seconds: 2), end: AudioTime(seconds: 4)),
+            SpeechSpan(start: AudioTime(seconds: 16), end: AudioTime(seconds: 22))
+        ]
+        let acrossSilence = [cue(start: 3.9, end: 16.1, text: "はい")]
+        let partial = [cue(start: 2, end: 2.3, text: "はい")]
+        let recovered = [cue(start: 16, end: 18, text: "はい")]
+        let assessment = ChunkQualitySentinel.assess(segments: acrossSilence, speechSpans: speech)
+        #expect(assessment.collapseReasons == [.lowCoverage(ratio: 0.025)])
+        #expect(assessment.charactersPerSecond == 10)
+        #expect(ChunkQualitySentinel.assess(segments: acrossSilence + acrossSilence, speechSpans: speech).coverageRatio == 0.025)
+        #expect(ChunkQualitySentinel.chooseBetter(
+            original: partial, originalSpeechSpans: speech, retry: acrossSilence, retrySpeechSpans: speech
+        ) == partial)
+
+        let transcriber = ChunkTranscriber(transcribePass: { _, _, _, _, isRetry in
+            (isRetry ? recovered : acrossSilence, speech)
+        }, vadSettings: Self.originalVAD, alignmentSentinel: .default)
+        #expect(try transcriber.transcribe(Self.chunk, of: Self.samples, dropsRepetitionLoops: false) == recovered)
     }
 
     @Test func highCharacterRateIgnoresWhitespace() {
@@ -123,7 +146,7 @@ struct ChunkQualitySentinelTests {
         let passCount = Mutex(0)
         let transcriber = ChunkTranscriber(transcribePass: { _, _, _, _, _ in
             passCount.withLock { $0 += 1 }
-            return (original, Self.speechDuration)
+            return (original, Self.speechSpans)
         }, vadSettings: Self.originalVAD, alignmentSentinel: .default)
 
         #expect(try transcriber.transcribe(Self.chunk, of: Self.samples, dropsRepetitionLoops: false) == original)
@@ -140,7 +163,7 @@ struct ChunkQualitySentinelTests {
             #expect(samples.count == Self.speechDuration.samples)
             #expect(dropsLoops)
             settingsUsed.withLock { $0.append(settings) }
-            return (decodesSpansSeparately ? improved : original, Self.speechDuration)
+            return (decodesSpansSeparately ? improved : original, Self.speechSpans)
         }, vadSettings: Self.originalVAD, alignmentSentinel: .default)
 
         #expect(try transcriber.transcribe(Self.chunk, of: Self.samples, dropsRepetitionLoops: true) == improved)
@@ -151,7 +174,7 @@ struct ChunkQualitySentinelTests {
         let passCount = Mutex(0)
         let transcriber = ChunkTranscriber(transcribePass: { _, _, _, _, _ in
             passCount.withLock { $0 += 1 }
-            return ([], Self.speechDuration)
+            return ([], Self.speechSpans)
         }, vadSettings: Self.originalVAD)
 
         #expect(try transcriber.transcribe(Self.chunk, of: Self.samples, dropsRepetitionLoops: false).isEmpty)
@@ -162,7 +185,7 @@ struct ChunkQualitySentinelTests {
     @Test func retryPropagatesCancellation() {
         let transcriber = ChunkTranscriber(transcribePass: { _, _, _, _, decodesSpansSeparately in
             if decodesSpansSeparately { throw CancellationError() }
-            return ([], Self.speechDuration)
+            return ([], Self.speechSpans)
         }, vadSettings: Self.originalVAD, alignmentSentinel: .default)
 
         #expect(throws: CancellationError.self) {
