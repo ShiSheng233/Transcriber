@@ -148,7 +148,7 @@ final class SubtitleEditorViewModel {
 
     private static func summary(of confidence: RecognitionConfidence) -> String {
         let numbers = String(
-            format: "avg log prob %.2f · no speech %.2f · compression %.2f",
+            format: "avg log prob %.2f, no speech %.2f, compression %.2f",
             confidence.averageLogProbability, confidence.noSpeechProbability, confidence.compressionRatio
         )
         return confidence.isDoubtful ? String(localized: "Doubtful: the model's checks failed (\(numbers))") : numbers

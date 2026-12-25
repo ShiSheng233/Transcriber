@@ -61,7 +61,7 @@ final class ActivityViewModel {
     private(set) var runningFileName: String?
     /// 0…1 while a step with known progress runs.
     private(set) var fractionCompleted: Double?
-    /// "153/309 · about 4 min left".
+    /// "153/309, about 4 min left".
     private(set) var progressDetailText: String?
 
     /// Progress of all files in the queue, for the Dock icon; nil when idle.
@@ -240,7 +240,7 @@ final class ActivityViewModel {
         }
         var detail = "\(counted.completed)/\(counted.total)"
         if let remaining = remainingTime(completed: counted.completed, total: counted.total) {
-            detail += " · " + remaining
+            detail += ", " + remaining
         }
         progressDetailText = detail
     }

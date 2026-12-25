@@ -78,7 +78,7 @@ final class JobCellView: NSTableCellView {
         nameLabel.stringValue = row.fileName
         nameLabel.toolTip = row.sourceURL.path
         detailLabel.stringValue = annotation.activity
-            ?? (annotation.isEdited ? String(localized: "Edited · \(row.shortStatus)") : row.shortStatus)
+            ?? (annotation.isEdited ? String(localized: "Edited, \(row.shortStatus)") : row.shortStatus)
         detailLabel.toolTip = row.statusText
 
         // An editor request has no known progress, so its ring spins.

@@ -2,7 +2,7 @@ import AppKit
 import TranscriberCore
 
 /// The bottom of the sidebar. While working: the step and file on the first
-/// line, a progress bar with "153/309 · about 4 min left" on the second.
+/// line, a progress bar with "153/309, about 4 min left" on the second.
 /// When idle: the last outcome. The button opens the full log.
 final class ActivityStatusBar: NSView {
     private let viewModel: ActivityViewModel
@@ -93,7 +93,7 @@ final class ActivityStatusBar: NSView {
         heightConstraint.constant = viewModel.isBusy ? Self.busyHeight : Self.idleHeight
         if viewModel.isBusy {
             let step = viewModel.stepText ?? ""
-            let file = viewModel.runningFileName.map { " · \($0)" } ?? ""
+            let file = viewModel.runningFileName.map { ": \($0)" } ?? ""
             stepLabel.stringValue = step + file
             stepLabel.textColor = .labelColor
             stepLabel.lineBreakMode = .byTruncatingMiddle  // keep the file name's end

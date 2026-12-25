@@ -118,7 +118,7 @@ final class SpellingCheckSheet: NSWindowController {
             ?? String(localized: "Each word is checked in the language it appears to be in")
         if let next {
             foundAny = true
-            locationLabel.stringValue = String(localized: "Line \(next.lineIndex + 1) · \(dictionary)")
+            locationLabel.stringValue = String(localized: "Line \(next.lineIndex + 1). \(dictionary)")
             contextLabel.attributedStringValue = Self.context(of: next)
             replacementField.stringValue = next.suggestions.first ?? next.word
             statusLabel.stringValue = ""

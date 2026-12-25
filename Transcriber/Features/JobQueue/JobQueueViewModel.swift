@@ -20,7 +20,7 @@ final class JobQueueViewModel {
         let modelName: String
         /// Full status, for the tooltip.
         let statusText: String
-        /// Fits the sidebar: "whisper-ja-1.5B · 49%".
+        /// Fits the sidebar: "whisper-ja-1.5B: 49%".
         let shortStatus: String
         let outcome: Outcome
         let fractionCompleted: Double?
@@ -84,14 +84,14 @@ final class JobQueueViewModel {
         selectedJob?.sourceURL.lastPathComponent ?? "Transcriber"
     }
 
-    /// "ChickenRice v0.2 · 412 subtitles", or how many files are queued.
+    /// "ChickenRice v0.2, 412 subtitles", or how many files are queued.
     var windowSubtitle: String {
         if let job = selectedJob {
             if job.kind == .subtitleEditing {
                 return String(localized: "\(job.segments.count) subtitles")
             }
             let task = Self.taskName(for: job)
-            return job.segments.isEmpty ? task : String(localized: "\(task) · \(job.segments.count) subtitles")
+            return job.segments.isEmpty ? task : String(localized: "\(task), \(job.segments.count) subtitles")
         }
         return jobs.isEmpty ? "" : String(localized: "\(jobs.count) files")
     }
@@ -581,7 +581,7 @@ final class JobQueueViewModel {
             fileName: job.sourceURL.lastPathComponent,
             modelName: taskName(for: job),
             statusText: statusText(for: job),
-            shortStatus: "\(taskName(for: job)) · \(shortStatus(for: job))",
+            shortStatus: "\(taskName(for: job)): \(shortStatus(for: job))",
             outcome: outcome(of: job),
             fractionCompleted: job.status.fractionCompleted,
             canCancel: !job.status.isFinished,
@@ -625,7 +625,7 @@ final class JobQueueViewModel {
 
     private static func statusText(for job: Job) -> String {
         if job.status == .completed, let warning = job.warning {
-            return String(localized: "Done · \(warning)")
+            return String(localized: "Done. \(warning)")
         }
         return switch job.status {
         case .queued: String(localized: "Waiting")
