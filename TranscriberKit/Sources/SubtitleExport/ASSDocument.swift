@@ -9,7 +9,7 @@ struct ASSDocument {
     private static let playResX = 1920
     private static let playResY = 1080
     private static let verticalMargin = 48
-    private static let movementInset = 240
+    private static let movementInset = playResX / 4
 
     private static let styles = """
         [Script Info]

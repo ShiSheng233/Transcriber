@@ -94,7 +94,7 @@ struct SubtitleRendererTests {
         #expect(rendered.contains(",Right,,0,0,0,,Right cue\n"))
         #expect(rendered.contains(",Default,,0,0,0,,Dual cue\n"))
         #expect(rendered.contains(",Default,,0,0,0,,Center cue\n"))
-        #expect(rendered.contains(",Default,,0,0,0,,{\\move(240,1032,1680,1032)}｛Moving｝\n"))
+        #expect(rendered.contains(",Default,,0,0,0,,{\\move(480,1032,1440,1032)}｛Moving｝\n"))
         #expect(rendered.contains(",Default,,0,0,0,,No placement\n"))
 
         let plain = SubtitleRenderer.render(segments, as: .ass)
