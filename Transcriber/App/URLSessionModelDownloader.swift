@@ -63,6 +63,10 @@ actor URLSessionModelDownloader: ModelDownloading {
         try Task.checkCancellation()
         // ModelCatalog scans for model.json, so publish it only after the assets are in place.
         let folder = directory.appendingPathComponent(model.id, isDirectory: true)
+        do {
+            if try ModelCatalog.loadModel(in: folder).id == model.id { return }
+        } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile, is DecodingError {
+        }
         let destination = folder.appendingPathComponent(ModelCatalog.configurationFileName)
         try manager.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data(contentsOf: manifest).write(to: destination, options: .atomic)
