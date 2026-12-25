@@ -29,8 +29,15 @@ public actor TranscriptionEngine {
 
     private var loaded: (key: PipelineKey, pipeline: TranscriptionPipeline)?
     private var loadGeneration = 0
+    private let makePipeline: @Sendable (RecognitionModel, EngineSettings) async throws -> TranscriptionPipeline
 
-    public init() {}
+    public init() {
+        makePipeline = Self.makePipeline
+    }
+
+    package init(makePipeline: @escaping @Sendable (RecognitionModel, EngineSettings) async throws -> TranscriptionPipeline) {
+        self.makePipeline = makePipeline
+    }
 
     /// Frees the loaded model. ggml's Metal device checks at process exit
     /// that every buffer was freed, so call this before quitting.
@@ -66,7 +73,7 @@ public actor TranscriptionEngine {
         }
         unload()  // release the previous model before loading the next
         let generation = loadGeneration
-        let pipeline = try await Self.makePipeline(for: model, settings: settings)
+        let pipeline = try await makePipeline(model, settings)
         if generation == loadGeneration {
             loaded = (key, pipeline)
         }

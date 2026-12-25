@@ -550,7 +550,8 @@ public actor JobQueue {
         wakeDriver()
     }
 
-    /// Cancels the running jobs, waits for them to stop and frees the model.
+    /// Cancels the running jobs and frees the model once they no longer use
+    /// it. Cancelled media reads leave their I/O workers without joining them.
     public func shutDown() async {
         isShuttingDown = true
         stop()
@@ -758,12 +759,10 @@ public actor JobQueue {
         let id = next.id
         log(.detail, id, "\(url.lastPathComponent): prefetching audio…")
         prefetchedAudio = (id, Task.detached(priority: .utility) { [weak self] in
-            guard !Task.isCancelled else { return nil }
-            let result: PrefetchedAudio?
-            if let version = FileVersion(of: url), let audio = try? MediaDecoder().prefetchAudio(at: url) {
-                result = PrefetchedAudio(audio: audio, version: version)
-            } else {
-                result = nil
+            let result: PrefetchedAudio? = try? await MediaRead.run { read in
+                guard let version = FileVersion(of: url),
+                      let audio = try MediaDecoder().prefetchAudio(at: url, read: read) else { return nil }
+                return PrefetchedAudio(audio: audio, version: version)
             }
             guard !Task.isCancelled else { return nil }
             let message = result == nil ? "audio prefetch unavailable" : "prefetched audio ready"
@@ -782,8 +781,9 @@ public actor JobQueue {
             prefetch.task.cancel()
         }
         try Task.checkCancellation()
+        let url = job.sourceURL
         guard !prefetch.task.isCancelled, let result,
-              FileVersion(of: job.sourceURL) == result.version,
+              try await MediaRead.run({ _ in FileVersion(of: url) == result.version }),
               let audio = try? await result.audio.decodedAudio() else {
             try Task.checkCancellation()
             return nil

@@ -31,8 +31,11 @@ public struct MediaDecoder: Sendable {
     }()
 
     public func decodeAudio(at url: URL) throws -> DecodedAudio {
-        try Task.checkCancellation()
-        var output = try decode(MediaInput(url: url), deliveringEvery: nil) { _ in }
+        try decodeAudio(at: url, read: MediaRead())
+    }
+
+    package func decodeAudio(at url: URL, read: MediaRead) throws -> DecodedAudio {
+        var output = try decode(MediaInput(url: url, read: read), deliveringEvery: nil) { _ in }
         return DecodedAudio(samples: output.takeSamples(), timestampJumps: output.timestampJumps)
     }
 
@@ -41,10 +44,10 @@ public struct MediaDecoder: Sendable {
     package func prefetchAudio(
         at url: URL,
         memoryBudget: AudioTime = AudioTime(seconds: 30 * 60),
-        storageBudget: AudioTime = AudioTime(seconds: 8 * 60 * 60)
+        storageBudget: AudioTime = AudioTime(seconds: 8 * 60 * 60),
+        read: MediaRead = MediaRead()
     ) throws -> AudioPrefetch? {
-        try Task.checkCancellation()
-        let input = try MediaInput(url: url)
+        let input = try MediaInput(url: url, read: read)
         let duration = input.durationSeconds
         if let duration, duration > storageBudget.seconds { return nil }
         do {
@@ -66,7 +69,7 @@ public struct MediaDecoder: Sendable {
                 guard samples.count <= sampleLimit - sampleCount else {
                     throw AudioResampler.SampleLimitExceeded.exceeded
                 }
-                try Task.checkCancellation()
+                try read.checkCancellation()
                 try samples.withUnsafeBytes { try file.write(contentsOf: $0) }
                 sampleCount += samples.count
             }
@@ -85,25 +88,34 @@ public struct MediaDecoder: Sendable {
         chunkSize: Int = Self.defaultChunkSize,
         consume: ([Float]) throws -> Void
     ) throws -> [AudioTimestampJump] {
-        try Task.checkCancellation()
-        return try decode(MediaInput(url: url), deliveringEvery: max(chunkSize, 1), consume: consume).timestampJumps
+        try decodeAudio(at: url, chunkSize: chunkSize, read: MediaRead(), consume: consume)
+    }
+
+    @discardableResult
+    package func decodeAudio(
+        at url: URL,
+        chunkSize: Int = Self.defaultChunkSize,
+        read: MediaRead,
+        consume: ([Float]) throws -> Void
+    ) throws -> [AudioTimestampJump] {
+        try decode(MediaInput(url: url, read: read), deliveringEvery: max(chunkSize, 1), consume: consume).timestampJumps
     }
 
     /// The requested slice on the same timeline as a whole-file decode.
-    package func decodeAudio(at url: URL, in range: Range<AudioTime>) throws -> [Float] {
-        try Task.checkCancellation()
+    package func decodeAudio(at url: URL, in range: Range<AudioTime>, read: MediaRead = MediaRead()) throws -> [Float] {
+        try read.checkCancellation()
         let start = max(range.lowerBound, .zero)
         guard start < range.upperBound else { return [] }
         let samples = start.samples..<range.upperBound.samples
-        let input = try MediaInput(url: url)
+        let input = try MediaInput(url: url, read: read)
         if timestampHandling == .followTimestamps, start > Self.seekPreroll {
             if let slice = try? decodeAfterSeeking(input, range: samples), !slice.isEmpty {
-                try Task.checkCancellation()
+                try read.checkCancellation()
                 return slice
             }
-            try Task.checkCancellation()
+            try read.checkCancellation()
             // A failed seek may have moved the demuxer. Reopen at the start.
-            return try decodeRange(MediaInput(url: url), range: samples)
+            return try decodeRange(MediaInput(url: url, read: read), range: samples)
         }
         return try decodeRange(input, range: samples)
     }
@@ -133,6 +145,7 @@ public struct MediaDecoder: Sendable {
         let prerollStart = Int64(range.lowerBound - Self.seekPreroll.samples)
         let distance = av_rescale_q(prerollStart, Self.sampleTimeBase, input.timeBase)
         let (target, overflow) = origin.addingReportingOverflow(distance)
+        try input.read.checkCancellation()
         guard !overflow, distance >= 0,
               av_seek_frame(input.formatContext, input.audioStreamIndex, target, AVSEEK_FLAG_BACKWARD) >= 0 else {
             throw RangeSeekError.unreliableTimestamps
@@ -178,7 +191,7 @@ public struct MediaDecoder: Sendable {
         if output.samples.count > range.count {
             output.samples.removeLast(output.samples.count - range.count)
         }
-        try Task.checkCancellation()
+        try input.read.checkCancellation()
         return output.samples
     }
 
@@ -209,7 +222,7 @@ public struct MediaDecoder: Sendable {
     private func readFrames(
         from input: MediaInput, consume: (UnsafeMutablePointer<AVFrame>) throws -> Bool
     ) throws {
-        try Task.checkCancellation()
+        try input.read.checkCancellation()
         guard let packet = av_packet_alloc() else {
             throw MediaDecodingError.decodingFailed(FFmpegError(code: -ENOMEM))
         }
@@ -223,7 +236,7 @@ public struct MediaDecoder: Sendable {
 
         while av_read_frame(input.formatContext, packet) >= 0 {
             defer { av_packet_unref(packet) }
-            try Task.checkCancellation()
+            try input.read.checkCancellation()
             guard packet.pointee.stream_index == input.audioStreamIndex else {
                 continue
             }
@@ -232,6 +245,7 @@ public struct MediaDecoder: Sendable {
             }
         }
 
+        try input.read.checkCancellation()
         // A nil packet drains the decoder's delayed frames.
         _ = try decode(nil, with: input.codecContext, frame: frame, consume: consume)
     }
@@ -317,6 +331,7 @@ public struct MediaDecoder: Sendable {
 
 /// An opened media file with a decoder for its first audio stream (PyAV's `audio=0`).
 private final class MediaInput {
+    let read: MediaRead
     let formatContext: UnsafeMutablePointer<AVFormatContext>
     let codecContext: UnsafeMutablePointer<AVCodecContext>
     let audioStreamIndex: Int32
@@ -324,42 +339,44 @@ private final class MediaInput {
     let timeBase: AVRational
     private let streamDuration: Int64
 
-    init(url: URL) throws(MediaDecodingError) {
-        var formatContext: UnsafeMutablePointer<AVFormatContext>?
-        let openStatus = avformat_open_input(&formatContext, url.path, nil, nil)
+    init(url: URL, read: MediaRead) throws {
+        try read.checkCancellation()
+        let (openStatus, formatContext) = read.openInput(path: url.path)
         guard openStatus >= 0, let formatContext else {
-            throw .openFailed(url, FFmpegError(code: openStatus))
+            try read.checkCancellation()
+            throw MediaDecodingError.openFailed(url, FFmpegError(code: openStatus))
         }
         var openedFormatContext: UnsafeMutablePointer<AVFormatContext>? = formatContext
 
-        let streamInfoStatus = avformat_find_stream_info(formatContext, nil)
-        guard streamInfoStatus >= 0 else {
-            avformat_close_input(&openedFormatContext)
-            throw .openFailed(url, FFmpegError(code: streamInfoStatus))
-        }
-
-        let streams = UnsafeBufferPointer(start: formatContext.pointee.streams, count: Int(formatContext.pointee.nb_streams))
-        guard let audioStream = streams.lazy.compactMap({ $0 }).first(where: {
-            $0.pointee.codecpar.pointee.codec_type == AVMEDIA_TYPE_AUDIO
-        }) else {
-            avformat_close_input(&openedFormatContext)
-            throw .noAudioStream(url)
-        }
-        // Let the demuxer skip non-target packets before reading their payloads when it can.
-        for case let stream? in streams where stream != audioStream {
-            stream.pointee.discard = AVDISCARD_ALL
-        }
-
         do {
+            try read.checkCancellation()
+            let streamInfoStatus = avformat_find_stream_info(formatContext, nil)
+            try read.checkCancellation()
+            guard streamInfoStatus >= 0 else {
+                throw MediaDecodingError.openFailed(url, FFmpegError(code: streamInfoStatus))
+            }
+
+            let streams = UnsafeBufferPointer(start: formatContext.pointee.streams, count: Int(formatContext.pointee.nb_streams))
+            guard let audioStream = streams.lazy.compactMap({ $0 }).first(where: {
+                $0.pointee.codecpar.pointee.codec_type == AVMEDIA_TYPE_AUDIO
+            }) else {
+                throw MediaDecodingError.noAudioStream(url)
+            }
+            // Let the demuxer skip non-target packets before reading their payloads when it can.
+            for case let stream? in streams where stream != audioStream {
+                stream.pointee.discard = AVDISCARD_ALL
+            }
+
             self.codecContext = try Self.openDecoder(for: audioStream.pointee.codecpar)
+            self.read = read
+            self.formatContext = formatContext
+            self.audioStreamIndex = audioStream.pointee.index
+            self.timeBase = audioStream.pointee.time_base
+            self.streamDuration = audioStream.pointee.duration
         } catch {
             avformat_close_input(&openedFormatContext)
             throw error
         }
-        self.formatContext = formatContext
-        self.audioStreamIndex = audioStream.pointee.index
-        self.timeBase = audioStream.pointee.time_base
-        self.streamDuration = audioStream.pointee.duration
     }
 
     var durationSeconds: Double? {
@@ -374,7 +391,7 @@ private final class MediaInput {
         var codecContext: UnsafeMutablePointer<AVCodecContext>? = codecContext
         avcodec_free_context(&codecContext)
         var formatContext: UnsafeMutablePointer<AVFormatContext>? = formatContext
-        avformat_close_input(&formatContext)
+        withExtendedLifetime(read) { avformat_close_input(&formatContext) }
     }
 
     private static func openDecoder(
