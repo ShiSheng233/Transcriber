@@ -28,7 +28,7 @@ final class MainWindowController: NSWindowController {
     private lazy var spellingCheckSheet = SpellingCheckSheet(editor: detailViewModel.editor) { [detailViewController] index in
         detailViewController.seekToLine(index)
     }
-    private let openSettings: () -> Void
+    private let openSettings: (SettingsWindowController.Pane?) -> Void
     private var binder: ObservationBinder?
     private lazy var modelPopUp: NSPopUpButton = {
         let popUp = NSPopUpButton()
@@ -44,7 +44,7 @@ final class MainWindowController: NSWindowController {
         waveformLoader: WaveformLoader,
         spellChecker: any SpellChecking,
         videoFramesLoader: VideoFramesLoader,
-        openSettings: @escaping () -> Void,
+        openSettings: @escaping (SettingsWindowController.Pane?) -> Void,
         showActivity: @escaping () -> Void
     ) {
         self.queueViewModel = queueViewModel
@@ -233,7 +233,7 @@ final class MainWindowController: NSWindowController {
         alert.addButton(withTitle: String(localized: "Cancel"))
         alert.beginSheetModal(for: window) { [weak self] response in
             if response == .alertFirstButtonReturn {
-                self?.openSettings()
+                self?.openSettings(nil)
             }
         }
     }
@@ -252,14 +252,13 @@ final class MainWindowController: NSWindowController {
         }
         let alert = NSAlert()
         alert.messageText = String(localized: "No Models Installed")
-        alert.informativeText = String(localized: "Choose a models folder in Settings. Each model needs its own folder with a model.json.")
-        alert.addButton(withTitle: String(localized: "Open Settings"))
+        alert.informativeText = String(localized: "Download a model or choose a folder that already has one. Your files will be added to the queue once a model is available.")
+        alert.addButton(withTitle: String(localized: "Set Up Models…"))
         alert.addButton(withTitle: String(localized: "Cancel"))
         alert.beginSheetModal(for: window) { [weak self] response in
-            self?.queueViewModel.dismissMissingModels()
-            if response == .alertFirstButtonReturn {
-                self?.openSettings()
-            }
+            let setUp = response == .alertFirstButtonReturn
+            self?.queueViewModel.resolveMissingModels(setUp: setUp)
+            if setUp { self?.openSettings(.models) }
         }
     }
 

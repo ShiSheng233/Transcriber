@@ -34,6 +34,7 @@ final class JobQueueViewModel {
     private(set) var jobs: [Job] = []
     private(set) var selectedJobID: UUID?
     private(set) var isMissingModels = false
+    private(set) var pendingMediaURLs: [URL] = []
     /// Media files with subtitles next to them, waiting for the user to
     /// choose between translating those subtitles and transcribing again.
     private(set) var pendingSubtitleChoice: FileIntake?
@@ -54,6 +55,7 @@ final class JobQueueViewModel {
     private let apiKeyStore: any APIKeyStoring
     private let library: ModelLibrary
     private var snapshotTask: Task<Void, Never>?
+    @ObservationIgnored private var modelObserver: ObservationBinder?
     @ObservationIgnored private var editTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var revisions: [UUID: Int] = [:]
     /// Staged only until the editor accepts a retranscription via its onEdit callback.
@@ -69,6 +71,7 @@ final class JobQueueViewModel {
                 self?.apply(state)
             }
         }
+        modelObserver = ObservationBinder { [weak self] in self?.enqueuePendingMedia() }
     }
 
     isolated deinit {
@@ -138,8 +141,7 @@ final class JobQueueViewModel {
     /// Adds media files to transcribe with the chosen model and subtitle
     /// files to translate, also from inside folders. Media files that already
     /// have subtitles wait in `pendingSubtitleChoice` for the user. With no
-    /// speech model installed, `isMissingModels` asks the window to point to
-    /// Settings.
+    /// speech model installed, media waits while the user sets one up.
     func addFiles(_ urls: [URL]) {
         let intake = FileIntake(urls)
         if intake.isEmpty {
@@ -195,10 +197,19 @@ final class JobQueueViewModel {
             return
         }
         library.reloadIfFolderChanged()
-        guard let model = library.selectedModel else {
+        pendingMediaURLs += media
+        enqueuePendingMedia()
+        if !pendingMediaURLs.isEmpty {
             isMissingModels = true
-            return
         }
+    }
+
+    private func enqueuePendingMedia() {
+        // Always observe the selection, even with no media waiting.
+        guard let model = library.selectedModel, !pendingMediaURLs.isEmpty else { return }
+        let media = pendingMediaURLs
+        pendingMediaURLs = []
+        isMissingModels = false
         Task { await queue.add(media, model: model) }
     }
 
@@ -442,7 +453,8 @@ final class JobQueueViewModel {
         foundNothingToAdd = false
     }
 
-    func dismissMissingModels() {
+    func resolveMissingModels(setUp: Bool) {
+        if !setUp { pendingMediaURLs = [] }
         isMissingModels = false
     }
 

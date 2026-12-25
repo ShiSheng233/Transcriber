@@ -14,6 +14,7 @@ final class JobQueueViewModelTests {
     private let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     private let defaults: UserDefaults
     private let queue = JobQueue()
+    private let library: ModelLibrary
     private let viewModel: JobQueueViewModel
 
     init() throws {
@@ -21,7 +22,8 @@ final class JobQueueViewModelTests {
         let settings = SettingsStore(userDefaults: defaults)
         let root = folder
         settings.update { $0.modelsDirectory = root }
-        viewModel = JobQueueViewModel(queue: queue, settingsStore: settings, apiKeyStore: Keys(), library: ModelLibrary(settingsStore: settings))
+        library = ModelLibrary(settingsStore: settings)
+        viewModel = JobQueueViewModel(queue: queue, settingsStore: settings, apiKeyStore: Keys(), library: library)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }
 
@@ -50,6 +52,48 @@ final class JobQueueViewModelTests {
         #expect(viewModel.isMissingModels)
         try await waitUntil { self.viewModel.selectedJob?.sourceURL == subtitle }
         #expect(viewModel.jobs.map(\.sourceURL) == [subtitle])
+    }
+
+    @Test func filesWaitForModelSetupAndQueueOnceWhenTheLibraryReloads() async throws {
+        let first = try makeFile("a.wav")
+        let second = try makeFile("b.wav")
+        viewModel.addFiles([first, second])
+        #expect(viewModel.isMissingModels)
+        #expect(viewModel.pendingMediaURLs == [first, second])
+        viewModel.resolveMissingModels(setUp: true)
+        library.reload()
+        #expect(!viewModel.isMissingModels)
+        #expect(viewModel.pendingMediaURLs == [first, second])
+        #expect(viewModel.jobs.isEmpty)
+
+        try installTestModel()
+        library.reload()
+        library.reload()
+        try await waitUntil { self.viewModel.jobs.count == 2 }
+        #expect(viewModel.jobs.map(\.sourceURL) == [first, second])
+        #expect(viewModel.jobs.map { $0.model?.id } == ["test", "test"])
+        #expect(viewModel.pendingMediaURLs.isEmpty)
+    }
+
+    @Test func cancellingModelSetupDiscardsWaitingMedia() async throws {
+        let discarded = try makeFile("discarded.wav")
+        viewModel.addFiles([discarded])
+        viewModel.resolveMissingModels(setUp: false)
+        #expect(!viewModel.isMissingModels)
+        #expect(viewModel.pendingMediaURLs.isEmpty)
+        try installTestModel()
+        library.reload()
+        let kept = try makeFile("kept.wav")
+        viewModel.addFiles([kept])
+        try await waitUntil { !self.viewModel.jobs.isEmpty }
+        #expect(viewModel.jobs.map(\.sourceURL) == [kept])
+    }
+
+    private func installTestModel() throws {
+        let directory = folder.appendingPathComponent("test")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let configuration = #"{"id":"test","name":"Test","language":"ja","task":"transcribe","llm_mode":"translate"}"#
+        try Data(configuration.utf8).write(to: directory.appendingPathComponent(ModelCatalog.configurationFileName))
     }
 
     @Test func anotherOpenEventCannotReplaceThePromptAlreadyOnScreen() async throws {

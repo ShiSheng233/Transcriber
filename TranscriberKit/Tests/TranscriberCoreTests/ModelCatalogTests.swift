@@ -144,6 +144,9 @@ struct ModelCatalogTests {
         #expect(ModelCatalog.scan(folder).problems.map(\.configurationURL.standardizedFileURL.path) == [badFile.standardizedFileURL.path])
         try FileManager.default.removeItem(at: folder)
         #expect(ModelCatalog.scan(folder).problems.map(\.configurationURL) == [folder])
+        let empty = ModelCatalog.scan(folder, missingDirectoryIsEmpty: true)
+        #expect(empty.models.isEmpty)
+        #expect(empty.problems.isEmpty)
     }
 
     @Test func duplicateIDsDoNotCreateUnselectableModels() throws {

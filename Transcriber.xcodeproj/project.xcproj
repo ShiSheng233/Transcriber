@@ -29,8 +29,10 @@
           "inclusions": [
             "App/APIKeyStoring.swift",
             "App/AppSettings.swift",
+            "App/DownloadableModel.swift",
             "App/ModelLibrary.swift",
             "App/SettingsStore.swift",
+            "App/URLSessionModelDownloader.swift",
             "Features/Activity/ActivityViewModel.swift",
             "Features/JobDetail/JobDetailViewModel.swift",
             "Features/JobDetail/VideoFramesViewModel.swift",
@@ -54,6 +56,7 @@
         },
       ],
     },
+    { "kind": "folder", "path": "ModelConfigurations", "target-membership": [ "Transcriber" ] },
     { "kind": "folder", "path": "TranscriberTests", "target-membership": [ "TranscriberTests" ] },
     {
       "kind": "group",
