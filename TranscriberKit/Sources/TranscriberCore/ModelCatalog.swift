@@ -17,12 +17,15 @@ public struct ModelCatalog: Sendable {
         models.first { $0.id == id }
     }
 
-    public static func scan(_ modelsDirectory: URL) -> ModelCatalog {
+    public static func scan(_ modelsDirectory: URL, missingDirectoryIsEmpty: Bool = false) -> ModelCatalog {
         let folders: [URL]
         do {
             folders = try FileManager.default.contentsOfDirectory(
                 at: modelsDirectory, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles]
             )
+        } catch let error as CocoaError where missingDirectoryIsEmpty
+            && (error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile) {
+            return ModelCatalog(models: [], problems: [])
         } catch {
             return ModelCatalog(models: [], problems: [Problem(configurationURL: modelsDirectory, message: error.localizedDescription)])
         }

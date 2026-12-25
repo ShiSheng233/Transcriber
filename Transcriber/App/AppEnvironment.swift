@@ -24,5 +24,6 @@ final class AppEnvironment {
     /// Video frames and keyframes, read once per file.
     private(set) lazy var videoFramesLoader = VideoFramesLoader(diskCache: VideoFramesCache(directory: VideoFramesCache.standardDirectory))
     private(set) lazy var modelLibrary = ModelLibrary(settingsStore: settingsStore)
+    let modelDownloader = URLSessionModelDownloader()
     private(set) lazy var activityViewModel = ActivityViewModel(queue: jobQueue)
 }
