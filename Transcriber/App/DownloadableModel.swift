@@ -25,7 +25,7 @@ nonisolated struct DownloadableModel: Identifiable, Sendable {
         model(
             id: "cohere-transcribe-2.0-bf16",
             title: String(localized: "Cohere Transcribe 2.0"),
-            summary: String(localized: "General-purpose transcription in 14 languages."),
+            summary: String(localized: "14 languages"),
             source: "mlx-community/cohere-transcribe-2.0-bf16/resolve/238024eb52ebbcdda2d2aa90dc5c6bc8f178106b",
             subfolder: "cohere-transcribe-2",
             assets: [
@@ -39,7 +39,7 @@ nonisolated struct DownloadableModel: Identifiable, Sendable {
         model(
             id: "qwen3-asr-1.7b-ja-anime-galgame",
             title: String(localized: "Qwen3-ASR 1.7B JA Anime Galgame"),
-            summary: String(localized: "Japanese transcription for anime and game dialogue."),
+            summary: String(localized: "Japanese anime and game dialogue"),
             source: "jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame/resolve/6db0efecd56d4a7e0003190a6bd4cac056d0f390",
             subfolder: "qwen3-asr",
             assets: [
