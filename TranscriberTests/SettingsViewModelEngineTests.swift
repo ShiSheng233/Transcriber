@@ -127,7 +127,7 @@ final class SettingsViewModelEngineTests {
         let library = ModelLibrary(settingsStore: store)
         let viewModel = SettingsViewModel(store: store, apiKeyStore: KeysInMemory(), library: library)
         #expect(library.selectedModel == nil)
-        #expect(viewModel.modelStatuses.map(\.isReady) == [false])
+        #expect(viewModel.modelStatuses.isEmpty)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         library.reloadIfFolderChanged()
         #expect(viewModel.hasNoModels)

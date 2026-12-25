@@ -17,34 +17,40 @@ public struct ModelCatalog: Sendable {
         models.first { $0.id == id }
     }
 
-    public static func scan(_ modelsDirectory: URL) -> ModelCatalog {
+    public static func loadModel(in folder: URL) throws -> RecognitionModel {
+        let file = folder.appendingPathComponent(configurationFileName).resolvingSymlinksInPath()
+        guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Expected a regular file"))
+        }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let configuration = try decoder.decode(ModelConfiguration.self, from: Data(contentsOf: file))
+        try configuration.validate()
+        return try configuration.model(in: folder)
+    }
+
+    public static func scan(_ modelsDirectory: URL, missingDirectoryIsEmpty: Bool = false) -> ModelCatalog {
         let folders: [URL]
         do {
             folders = try FileManager.default.contentsOfDirectory(
                 at: modelsDirectory, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles]
             )
+        } catch let error as CocoaError where missingDirectoryIsEmpty
+            && (error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile) {
+            return ModelCatalog(models: [], problems: [])
         } catch {
             return ModelCatalog(models: [], problems: [Problem(configurationURL: modelsDirectory, message: error.localizedDescription)])
         }
         var modelIDs: Set<String> = []
         var models: [RecognitionModel] = []
         var problems: [Problem] = []
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
 
         for folder in folders.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             let configurationURL = folder.appendingPathComponent(configurationFileName)
             do {
                 let entry = try folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
                 guard entry.isDirectory == true || entry.isSymbolicLink == true else { continue }
-                let file = configurationURL.resolvingSymlinksInPath()
-                guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
-                    problems.append(Problem(configurationURL: configurationURL, message: "Expected a regular file"))
-                    continue
-                }
-                let configuration = try decoder.decode(ModelConfiguration.self, from: Data(contentsOf: file))
-                try configuration.validate()
-                let model = try configuration.model(in: folder)
+                let model = try loadModel(in: folder)
                 // Both the toolbar and CLI select by id. Keep the first valid
                 // folder in scan order, as model(withID:) always has.
                 guard modelIDs.insert(model.id).inserted else {

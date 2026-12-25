@@ -14,7 +14,7 @@ final class ModelLibrary {
     init(settingsStore: SettingsStore) {
         self.settingsStore = settingsStore
         let directory = settingsStore.settings.modelsDirectory
-        catalog = ModelCatalog.scan(directory)
+        catalog = ModelCatalog.scan(directory, missingDirectoryIsEmpty: true)
         applyCohereSettings()
     }
 
@@ -50,7 +50,7 @@ final class ModelLibrary {
     }
 
     func reload() {
-        catalog = ModelCatalog.scan(settingsStore.settings.modelsDirectory)
+        catalog = ModelCatalog.scan(settingsStore.settings.modelsDirectory, missingDirectoryIsEmpty: true)
         applyCohereSettings()
     }
 
