@@ -54,6 +54,18 @@ final class URLSessionModelDownloaderTests {
         #expect(ModelCatalog.scan(modelsDirectory).models.map(\.id) == [model.id])
     }
 
+    @Test func preservesAValidCustomManifestWhileCompletingInstallation() async throws {
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let custom = Data(#"{"id":"example","name":"Custom name","language":"en","task":"transcribe","llm_mode":"polish"}"#.utf8)
+        try custom.write(to: installedManifest)
+        let downloader = URLSessionModelDownloader { _, partial, _ in
+            try Data("abc".utf8).write(to: partial)
+        }
+        try await runInstall(downloader)
+        #expect(try Data(contentsOf: destination) == Data("abc".utf8))
+        #expect(try Data(contentsOf: installedManifest) == custom)
+    }
+
     @Test func replacesAnInvalidManifestWithTheCanonicalManifest() async throws {
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("invalid JSON".utf8).write(to: installedManifest)
@@ -65,6 +77,17 @@ final class URLSessionModelDownloaderTests {
         try await runInstall(downloader)
         #expect(try Data(contentsOf: installedManifest) == Data(contentsOf: manifest))
         #expect(ModelCatalog.scan(modelsDirectory).models.map(\.id) == [model.id])
+    }
+
+    @Test func replacesAManifestForADifferentModel() async throws {
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"id":"other","name":"Other model","language":"ja","task":"transcribe","llm_mode":"translate"}"#.utf8)
+            .write(to: installedManifest)
+        let downloader = URLSessionModelDownloader { _, partial, _ in
+            try Data("abc".utf8).write(to: partial)
+        }
+        try await runInstall(downloader)
+        #expect(try Data(contentsOf: installedManifest) == Data(contentsOf: manifest))
     }
 
     @Test func aWrongHashLeavesNoPartialFileOrDiscoverableModel() async throws {
