@@ -252,7 +252,7 @@ final class MainWindowController: NSWindowController {
         }
         let alert = NSAlert()
         alert.messageText = String(localized: "No Models Installed")
-        alert.informativeText = String(localized: "Download a model or choose a folder that already has one. Your files will be added to the queue once a model is available.")
+        alert.informativeText = String(localized: "Download a model or choose a folder with one. Your files will queue when a model is ready.")
         alert.addButton(withTitle: String(localized: "Set Up Models…"))
         alert.addButton(withTitle: String(localized: "Cancel"))
         alert.beginSheetModal(for: window) { [weak self] response in
