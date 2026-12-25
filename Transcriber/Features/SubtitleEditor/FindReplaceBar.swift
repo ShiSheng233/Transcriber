@@ -3,7 +3,7 @@ import TranscriberCore
 
 /// Find and Replace above the grid, as in other Mac editors: the found line
 /// stays in view and can be edited, which a sheet over the window prevents.
-/// Return finds the next line, Escape closes the bar.
+/// Return finds the next match, Escape closes the bar.
 final class FindReplaceBar: NSView {
     private static let fieldMinimumWidth: CGFloat = 120
     private static let inset: CGFloat = 10
@@ -14,7 +14,9 @@ final class FindReplaceBar: NSView {
     private let matchCaseButton = NSButton(title: "Aa", target: nil, action: nil)
     private let regexButton = NSButton(title: ".*", target: nil, action: nil)
     private let statusLabel = NSTextField(labelWithString: "")
+    private let scopeButton = NSPopUpButton()
     private lazy var findNextButton = NSButton(title: String(localized: "Find Next"), target: self, action: #selector(findNext(_:)))
+    private lazy var replaceButton = NSButton(title: String(localized: "Replace"), target: self, action: #selector(replaceMatch(_:)))
     private lazy var replaceAllButton = NSButton(title: String(localized: "Replace All"), target: self, action: #selector(replaceAll(_:)))
 
     /// Asked to hide the bar.
@@ -53,7 +55,13 @@ final class FindReplaceBar: NSView {
             button.action = #selector(optionChanged(_:))
         }
         let done = NSButton(title: String(localized: "Done"), target: self, action: #selector(close(_:)))
-        for button in [findNextButton, replaceAllButton, done] {
+        scopeButton.addItems(withTitles: [String(localized: "All Cues"), String(localized: "Selected Cues")])
+        scopeButton.selectItem(at: 0)
+        scopeButton.target = self
+        scopeButton.action = #selector(scopeChanged(_:))
+        scopeButton.setAccessibilityLabel(String(localized: "Replace All scope"))
+        scopeButton.toolTip = String(localized: "Choose which cues Replace All changes")
+        for button in [findNextButton, replaceButton, replaceAllButton, scopeButton, done] {
             button.controlSize = .small
             button.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
@@ -64,15 +72,16 @@ final class FindReplaceBar: NSView {
             field.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.fieldMinimumWidth).isActive = true
         }
         let findRow = NSStackView(views: [findField, matchCaseButton, regexButton, findNextButton, done])
-        let replaceRow = NSStackView(views: [replaceField, statusLabel, replaceAllButton])
+        let replaceRow = NSStackView(views: [replaceField, replaceButton, replaceAllButton, scopeButton])
         for row in [findRow, replaceRow] {
             row.spacing = 6
             row.distribution = .fill
         }
         let separator = NSBox()
         separator.boxType = .separator
-        let rows = NSStackView(views: [findRow, replaceRow])
+        let rows = NSStackView(views: [findRow, replaceRow, statusLabel])
         rows.orientation = .vertical
+        rows.alignment = .leading
         rows.spacing = 6
         for view in [rows, separator] {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -99,33 +108,47 @@ final class FindReplaceBar: NSView {
         .init(matchesCase: matchCaseButton.state == .on, usesRegularExpression: regexButton.state == .on)
     }
 
+    private var scope: SubtitleEditorViewModel.ReplaceScope {
+        scopeButton.indexOfSelectedItem == 1 ? .selectedCues : .allCues
+    }
+
+    var activeMatch: SubtitleEditorViewModel.SearchMatch? {
+        editor.activeMatch(for: query, options: options)
+    }
+
     func focus() {
         window?.makeFirstResponder(findField)
         findField.selectText(nil)
     }
 
-    /// How many lines match, and which buttons can run. Also called when the
-    /// lines changed.
     func refresh() {
         guard !isHidden else { return }
-        let isValid = SubtitleEditorViewModel.pattern(for: query, options: options) != nil
-        let count = isValid ? editor.lines(matching: [.text(query, options)], requiresAll: true).count : 0
-        statusLabel.textColor = query.isEmpty || isValid ? .secondaryLabelColor : .systemRed
+        let results = editor.searchMatches(query, options: options)
+        let matches = results ?? []
+        let activeIndex = activeMatch.flatMap { matches.firstIndex(of: $0) }
+        statusLabel.textColor = query.isEmpty || results != nil ? .secondaryLabelColor : .systemRed
         statusLabel.stringValue = if query.isEmpty {
             ""
-        } else if !isValid {
+        } else if results == nil {
             String(localized: "Invalid regular expression")
+        } else if let activeIndex {
+            String(localized: "Match \(activeIndex + 1) of \(matches.count)")
+        } else if matches.isEmpty {
+            String(localized: "Not found")
         } else {
-            count == 0 ? String(localized: "Not found") : String(localized: "\(count) lines match")
+            matches.count == 1 ? String(localized: "1 match") : String(localized: "\(matches.count) matches")
         }
-        findNextButton.isEnabled = count > 0
-        replaceAllButton.isEnabled = count > 0 && editor.isEditable
+        findNextButton.isEnabled = !matches.isEmpty
+        replaceButton.isEnabled = activeIndex != nil && editor.isEditable
+        let selected = Set(editor.selection)
+        let hasScopedMatch = scope == .allCues ? !matches.isEmpty : matches.contains { selected.contains($0.lineIndex) }
+        replaceAllButton.isEnabled = hasScopedMatch && editor.isEditable
     }
 
-    /// Selects the next matching line; false when there is none or nothing to look for.
     @discardableResult
     func findNext() -> Bool {
         guard editor.findNext(query, options: options), let index = editor.activeIndex else { return false }
+        refresh()
         onFound(index)
         return true
     }
@@ -140,14 +163,25 @@ final class FindReplaceBar: NSView {
         }
     }
 
+    @objc private func replaceMatch(_ sender: Any?) {
+        guard editor.replaceMatch(query, with: replaceField.stringValue, options: options) else { return }
+        refresh()
+        if let match = activeMatch { onFound(match.lineIndex) }
+    }
+
     @objc private func replaceAll(_ sender: Any?) {
-        let count = editor.replaceAll(query, with: replaceField.stringValue, options: options)
+        let count = editor.replaceAll(query, with: replaceField.stringValue, options: options, scope: scope)
         refresh()
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.stringValue = count == 1 ? String(localized: "1 line changed") : String(localized: "\(count) lines changed")
     }
 
     @objc private func optionChanged(_ sender: Any?) {
+        editor.clearSearchMatch()
+        refresh()
+    }
+
+    @objc private func scopeChanged(_ sender: Any?) {
         refresh()
     }
 
@@ -159,6 +193,7 @@ final class FindReplaceBar: NSView {
 extension FindReplaceBar: NSSearchFieldDelegate {
     func controlTextDidChange(_ notification: Notification) {
         if notification.object as? NSTextField === findField {
+            editor.clearSearchMatch()
             refresh()
         }
     }

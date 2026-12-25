@@ -36,7 +36,9 @@ final class SubtitleEditorViewModel {
     /// Typing into one line within this long is one undo step (Aegisub).
     private static let typingUndoWindow: TimeInterval = 30
 
-    private(set) var lines: [TimedText] = []
+    private(set) var lines: [TimedText] = [] {
+        didSet { clearSearchMatch() }
+    }
     /// The lines before the language model ran, for the Source column.
     private(set) var originalLines: [TimedText] = []
     /// Times being dragged on the waveform, shown before they are applied.
@@ -45,7 +47,11 @@ final class SubtitleEditorViewModel {
     @ObservationIgnored private(set) var sortsTimingPreview = false
     @ObservationIgnored private(set) var timingPreviewSelection: [Int] = []
     /// Sorted line indices.
-    private(set) var selection: [Int] = []
+    private(set) var selection: [Int] = [] {
+        didSet {
+            if selection != oldValue { clearSearchMatch() }
+        }
+    }
     private(set) var isEditable = false
     /// The line under the playhead.
     private(set) var playingIndex: Int?
@@ -306,35 +312,86 @@ final class SubtitleEditorViewModel {
         var usesRegularExpression = false
     }
 
-    /// Selects the next line after the active one whose text matches;
-    /// false when no line does.
-    @discardableResult
-    func findNext(_ query: String, options: SearchOptions) -> Bool {
-        guard let pattern = Self.pattern(for: query, options: options), !lines.isEmpty else {
-            return false
-        }
-        let start = (activeIndex ?? -1) + 1
-        for offset in 0..<lines.count {
-            let index = (start + offset) % lines.count
-            let text = lines[index].text
-            if pattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil {
-                select([index])
-                return true
-            }
-        }
-        return false
+    struct SearchMatch: Equatable {
+        let lineIndex: Int
+        let range: NSRange
     }
 
-    /// Replaces every match in every line; returns how many lines changed.
+    enum ReplaceScope {
+        case allCues
+        case selectedCues
+    }
+
+    private var searchCursor: (query: String, options: SearchOptions, match: SearchMatch)?
+
+    func activeMatch(for query: String, options: SearchOptions) -> SearchMatch? {
+        guard let searchCursor, searchCursor.query == query, searchCursor.options == options else { return nil }
+        return searchCursor.match
+    }
+
+    func clearSearchMatch() {
+        if searchCursor != nil { searchCursor = nil }
+    }
+
+    func searchMatches(_ query: String, options: SearchOptions) -> [SearchMatch]? {
+        Self.pattern(for: query, options: options).map { Self.searchMatches(in: lines, using: $0) }
+    }
+
     @discardableResult
-    func replaceAll(_ query: String, with replacement: String, options: SearchOptions) -> Int {
+    func findNext(_ query: String, options: SearchOptions) -> Bool {
+        guard let matches = searchMatches(query, options: options), let first = matches.first else { return false }
+        let next: SearchMatch
+        if let current = activeMatch(for: query, options: options), let index = matches.firstIndex(of: current) {
+            next = matches[(index + 1) % matches.count]
+        } else {
+            next = matches.first { $0.lineIndex > (activeIndex ?? -1) } ?? first
+        }
+        activate(next, query: query, options: options)
+        return true
+    }
+
+    @discardableResult
+    func replaceMatch(_ query: String, with replacement: String, options: SearchOptions) -> Bool {
+        guard isEditable, let current = activeMatch(for: query, options: options),
+              let pattern = Self.pattern(for: query, options: options) else { return false }
+        let original = lines[current.lineIndex].text
+        guard let result = pattern.matches(in: original, range: NSRange(original.startIndex..., in: original))
+            .first(where: { $0.range == current.range }) else { return false }
+        let insertion = options.usesRegularExpression
+            ? pattern.replacementString(for: result, in: original, offset: 0, template: replacement)
+            : replacement
+        let text = (original as NSString).replacingCharacters(in: current.range, with: insertion)
+        guard text != original else { return findNext(query, options: options) }
+
+        var newLines = lines
+        newLines[current.lineIndex].text = text
+        newLines[current.lineIndex].confidence = nil
+        let matches = Self.searchMatches(in: newLines, using: pattern)
+        let insertionEnd = current.range.location + insertion.utf16.count
+        let next = matches.first {
+            $0.lineIndex > current.lineIndex || ($0.lineIndex == current.lineIndex && (
+                $0.range.location > insertionEnd || ($0.range.location == insertionEnd && current.range.length > 0)
+            ))
+        } ?? matches.first {
+            $0.lineIndex < current.lineIndex || ($0.lineIndex == current.lineIndex
+                && $0.range.location < current.range.location && NSMaxRange($0.range) <= current.range.location)
+        }
+        replace(lines: newLines, selection: next.map { [$0.lineIndex] } ?? selection, actionName: String(localized: "Replace"))
+        if let next { activate(next, query: query, options: options) }
+        return true
+    }
+
+    /// Replaces every match in the requested cues; returns how many cues changed.
+    @discardableResult
+    func replaceAll(_ query: String, with replacement: String, options: SearchOptions, scope: ReplaceScope = .allCues) -> Int {
         guard isEditable, let pattern = Self.pattern(for: query, options: options) else {
             return 0
         }
         let template = options.usesRegularExpression ? replacement : NSRegularExpression.escapedTemplate(for: replacement)
         var changed = 0
         var newLines = lines
-        for index in lines.indices {
+        let indices = scope == .selectedCues ? selection : Array(lines.indices)
+        for index in indices {
             let original = lines[index].text
             let text = pattern.stringByReplacingMatches(in: original, range: NSRange(original.startIndex..., in: original), withTemplate: template)
             guard text != original else { continue }
@@ -346,6 +403,19 @@ final class SubtitleEditorViewModel {
             replace(lines: newLines, selection: selection, actionName: String(localized: "Replace All"))
         }
         return changed
+    }
+
+    private func activate(_ match: SearchMatch, query: String, options: SearchOptions) {
+        select([match.lineIndex])
+        searchCursor = (query, options, match)
+    }
+
+    private static func searchMatches(in lines: [TimedText], using pattern: NSRegularExpression) -> [SearchMatch] {
+        lines.enumerated().flatMap { index, line in
+            pattern.matches(in: line.text, range: NSRange(line.text.startIndex..., in: line.text)).map {
+                SearchMatch(lineIndex: index, range: $0.range)
+            }
+        }
     }
 
     static func pattern(for query: String, options: SearchOptions) -> NSRegularExpression? {
