@@ -212,7 +212,11 @@ public enum SubtitleEditing {
 
     /// The longest line of the text, for Aegisub's 40-character limit.
     public static func longestLineLength(_ text: String) -> Int {
-        text.split(separator: "\n", omittingEmptySubsequences: false).map(\.count).max() ?? 0
+        cueTextLines(text).map(\.count).max() ?? 0
+    }
+
+    static func cueTextLines(_ text: String) -> [Substring] {
+        text.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" || $0 == "\r" }
     }
 
     public static let characterLimit = 40

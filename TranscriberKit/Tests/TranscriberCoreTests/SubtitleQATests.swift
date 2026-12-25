@@ -40,6 +40,22 @@ struct SubtitleQATests {
         #expect(report.issues.map(\.lineIndex) == [1])
     }
 
+    @Test(arguments: ["\n", "\r\n", "\r"])
+    func measuresLinesWithoutCountingLineEndings(_ separator: String) {
+        let thresholds = SubtitleQA.Thresholds(maxCharactersPerLine: 4, maxLineCount: 2)
+        let lines = [
+            cue(0, 1_000, ["abcd", "abcd"].joined(separator: separator)),
+            cue(1_000, 2_000, ["abcde", "abc"].joined(separator: separator)),
+            cue(2_000, 3_000, ["abc", "", "abc"].joined(separator: separator)),
+            cue(3_000, 4_000, ""),
+        ]
+        let report = SubtitleQA.review(lines, thresholds: thresholds)
+        #expect(report.issues.map(\.lineIndex) == [1, 2])
+        #expect(report.issues.map(\.rules) == [[.lineTooLong], [.tooManyLines]])
+        #expect(report.countsByRule[.lineTooLong] == 1)
+        #expect(report.countsByRule[.tooManyLines] == 1)
+    }
+
     @Test func navigatesFromNonIssueCuesAndWrapsInBothDirections() {
         let issues = SubtitleQA.review([cue(0, 1), cue(10, 1_010), cue(1_010, 1_011)]).issues
         #expect(SubtitleQA.nextIssueIndex(after: nil, in: issues) == 0)

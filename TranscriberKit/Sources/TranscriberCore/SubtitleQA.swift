@@ -64,7 +64,7 @@ public enum SubtitleQA {
                 case .tooLong: duration > thresholds.maxDuration
                 case .overlapping: overlaps.contains(index)
                 case .lineTooLong: SubtitleEditing.longestLineLength(line.text) > thresholds.maxCharactersPerLine
-                case .tooManyLines: line.text.split(separator: "\n", omittingEmptySubsequences: false).count > thresholds.maxLineCount
+                case .tooManyLines: SubtitleEditing.cueTextLines(line.text).count > thresholds.maxLineCount
                 }
             }
             for rule in rules {
