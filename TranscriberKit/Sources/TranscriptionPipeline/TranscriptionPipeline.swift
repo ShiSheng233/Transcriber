@@ -64,13 +64,14 @@ public struct TranscriptionPipeline: Sendable {
         }
     }
 
-    /// Choices that do not depend on the model, made per file.
+    /// Choices made per recognition, without reloading the model.
     public struct Options: Sendable {
         public var timestampHandling: MediaDecoder.TimestampHandling
         public var filter: SubtitleFilterSettings
         /// Handed the whole file's decoded audio once, before transcription,
         /// e.g. to keep a waveform without decoding the file again.
         public var audioDecoded: (@Sendable (_ samples: [Float]) -> Void)?
+        package var qwenContext = ""
 
         public init(
             timestampHandling: MediaDecoder.TimestampHandling = .followTimestamps,
@@ -133,12 +134,12 @@ public struct TranscriptionPipeline: Sendable {
     package init(
         vadModel: WhisperVADModel?,
         settings: Settings,
-        recognizeGroup: @escaping @Sendable ([Float]) async throws -> GroupTranscript
+        recognizeGroup: @escaping @Sendable ([Float], String) async throws -> GroupTranscript
     ) {
         self.settings = settings
         self.voiceActivityDetector = vadModel.map { VoiceActivityDetector(model: $0, settings: settings.vad) }
-        recognizer = .groups(GroupTranscriber(recognize: { signal, _, _ in
-            let transcript = try await recognizeGroup(signal)
+        recognizer = .groups(GroupTranscriber(recognize: { signal, _, _, context in
+            let transcript = try await recognizeGroup(signal, context)
             return transcript.text.isEmpty ? nil : transcript
         }, settings: settings.segmentation))
     }
@@ -161,7 +162,7 @@ public struct TranscriptionPipeline: Sendable {
         try Task.checkCancellation()
         progress(.decodedAudio(duration: audio.duration, timestampJumps: audio.timestampJumps))
         options.audioDecoded?(audio.samples)
-        return try await transcribe(samples: audio.samples, filter: options.filter, progress: progress)
+        return try await transcribe(samples: audio.samples, options: options, progress: progress)
     }
 
     /// Audio decoded on each side of a range, so the VAD and the model hear
@@ -183,7 +184,7 @@ public struct TranscriptionPipeline: Sendable {
         let decoder = MediaDecoder(timestampHandling: options.timestampHandling)
         let slice = try decoder.decodeAudio(at: url, in: offset..<sliceEnd)
         guard !slice.isEmpty else { return [] }
-        let segments = try await transcribe(samples: slice, filter: options.filter)
+        let segments = try await transcribe(samples: slice, options: options)
         return segments.compactMap { segment in
             let segmentStart = segment.start + offset
             let segmentEnd = segment.end + offset
@@ -200,6 +201,14 @@ public struct TranscriptionPipeline: Sendable {
         filter: SubtitleFilterSettings = .none,
         progress: @escaping @Sendable (Progress) -> Void = { _ in }
     ) async throws -> [TimedText] {
+        try await transcribe(samples: samples, options: Options(filter: filter), progress: progress)
+    }
+
+    private func transcribe(
+        samples: [Float],
+        options: Options,
+        progress: @escaping @Sendable (Progress) -> Void = { _ in }
+    ) async throws -> [TimedText] {
         var speech: [SpeechSpan] = []
         if let voiceActivityDetector {
             progress(.detectingSpeech)
@@ -209,6 +218,7 @@ public struct TranscriptionPipeline: Sendable {
             guard speech.contains(where: { $0.end > $0.start }) else { return [] }
         }
 
+        let filter = options.filter
         let segments: [TimedText]
         switch recognizer {
         case .chunks(let chunkTranscriber):
@@ -222,7 +232,7 @@ public struct TranscriptionPipeline: Sendable {
             progress(.plannedChunks(count: groups.count))
             segments = try await transcribeConcurrently(groups, progress: progress) { group in
                 try await groupTranscriber.transcribe(
-                    group, of: samples, dropsRepetitionLoops: filter.dropsRepetitionLoops, progress: progress
+                    group, of: samples, dropsRepetitionLoops: filter.dropsRepetitionLoops, qwenContext: options.qwenContext, progress: progress
                 )
             }
         }

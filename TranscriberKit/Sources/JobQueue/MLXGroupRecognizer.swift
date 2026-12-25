@@ -6,16 +6,18 @@ import TranscriptionPipeline
 
 /// Serializes access to the MLX model, one audio window at a time.
 actor MLXGroupRecognizer {
-    private let generate: (MLXArray) throws -> GroupTranscript
+    private let generate: (MLXArray, String) throws -> GroupTranscript
 
-    private init(generate: sending @escaping (MLXArray) throws -> GroupTranscript) {
+    private init(generate: sending @escaping (MLXArray, String) throws -> GroupTranscript) {
         self.generate = generate
     }
 
     static func load(qwen settings: RecognitionModel.Qwen3ASR) async throws -> MLXGroupRecognizer {
         let model = try await Qwen3ASRModel.fromModelDirectory(settings.directory)
-        return MLXGroupRecognizer { audio in
-            let output = model.generate(audio: audio, maxTokens: settings.maximumGeneratedTokenCount, language: settings.languageCode)
+        return MLXGroupRecognizer { audio, context in
+            let output = model.generate(
+                audio: audio, maxTokens: settings.maximumGeneratedTokenCount, context: context, language: settings.languageCode
+            )
             return GroupTranscript(text: output.text)
         }
     }
@@ -29,7 +31,7 @@ actor MLXGroupRecognizer {
             transcriptMode: settings.transcriptMode == .clean ? .clean : .verbatim,
             wordTimestamps: model.supportsWordTimestamps
         )
-        return MLXGroupRecognizer { audio in
+        return MLXGroupRecognizer { audio, _ in
             let output: STTOutput
             do {
                 output = try model.generate(audio: audio, generationParameters: parameters, options: options)
@@ -53,9 +55,9 @@ actor MLXGroupRecognizer {
         }
     }
 
-    func transcribe(_ samples: [Float]) throws -> GroupTranscript {
+    func transcribe(_ samples: [Float], context: String) throws -> GroupTranscript {
         try Task.checkCancellation()
-        let transcript = try generate(MLXArray(samples))
+        let transcript = try generate(MLXArray(samples), context)
         try Task.checkCancellation()
         return transcript
     }
