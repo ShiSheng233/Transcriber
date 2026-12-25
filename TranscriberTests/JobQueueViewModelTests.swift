@@ -89,6 +89,24 @@ final class JobQueueViewModelTests {
         #expect(viewModel.jobs.map(\.sourceURL) == [kept])
     }
 
+    @Test func cancellingLaterModelSetupKeepsPreviouslyConfirmedMedia() async throws {
+        let confirmed = try makeFile("confirmed.wav")
+        let discarded = try makeFile("discarded.wav")
+        viewModel.addFiles([confirmed])
+        viewModel.resolveMissingModels(setUp: true)
+        viewModel.addFiles([discarded])
+        #expect(viewModel.isMissingModels)
+
+        viewModel.resolveMissingModels(setUp: false)
+        #expect(!viewModel.isMissingModels)
+        #expect(viewModel.pendingMediaURLs == [confirmed])
+        try installTestModel()
+        library.reload()
+        try await waitUntil { !self.viewModel.jobs.isEmpty }
+        #expect(viewModel.jobs.map(\.sourceURL) == [confirmed])
+        #expect(viewModel.pendingMediaURLs.isEmpty)
+    }
+
     private func installTestModel() throws {
         let directory = folder.appendingPathComponent("test")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

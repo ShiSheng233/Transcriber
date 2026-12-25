@@ -33,8 +33,10 @@ final class JobQueueViewModel {
     private(set) var rows: [Row] = []
     private(set) var jobs: [Job] = []
     private(set) var selectedJobID: UUID?
-    private(set) var isMissingModels = false
-    private(set) var pendingMediaURLs: [URL] = []
+    var isMissingModels: Bool { !mediaAwaitingSetupChoice.isEmpty }
+    var pendingMediaURLs: [URL] { confirmedPendingMedia + mediaAwaitingSetupChoice }
+    private var mediaAwaitingSetupChoice: [URL] = []
+    private var confirmedPendingMedia: [URL] = []
     /// Media files with subtitles next to them, waiting for the user to
     /// choose between translating those subtitles and transcribing again.
     private(set) var pendingSubtitleChoice: FileIntake?
@@ -197,19 +199,19 @@ final class JobQueueViewModel {
             return
         }
         library.reloadIfFolderChanged()
-        pendingMediaURLs += media
-        enqueuePendingMedia()
-        if !pendingMediaURLs.isEmpty {
-            isMissingModels = true
+        if library.selectedModel == nil {
+            mediaAwaitingSetupChoice += media
+        } else {
+            confirmedPendingMedia += media
+            enqueuePendingMedia()
         }
     }
 
     private func enqueuePendingMedia() {
         // Always observe the selection, even with no media waiting.
-        guard let model = library.selectedModel, !pendingMediaURLs.isEmpty else { return }
-        let media = pendingMediaURLs
-        pendingMediaURLs = []
-        isMissingModels = false
+        guard let model = library.selectedModel, !confirmedPendingMedia.isEmpty else { return }
+        let media = confirmedPendingMedia
+        confirmedPendingMedia = []
         Task { await queue.add(media, model: model) }
     }
 
@@ -454,8 +456,9 @@ final class JobQueueViewModel {
     }
 
     func resolveMissingModels(setUp: Bool) {
-        if !setUp { pendingMediaURLs = [] }
-        isMissingModels = false
+        if setUp { confirmedPendingMedia += mediaAwaitingSetupChoice }
+        mediaAwaitingSetupChoice = []
+        enqueuePendingMedia()
     }
 
     func startQueue() {
