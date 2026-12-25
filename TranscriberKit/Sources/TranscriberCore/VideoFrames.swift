@@ -90,6 +90,27 @@ public struct VideoFrames: Hashable, Sendable {
         Int(clamping: Int128(firstFrame(shownFrom: time)) - 1)
     }
 
+    /// Aegisub `FrameAtTime(time, EXACT)`: the frame on screen at `time`,
+    /// the last one that has appeared by then. Stays within the video: the
+    /// first frame before it starts, the last one after it ends.
+    public func frame(shownAt time: AudioTime) -> Int {
+        let index = Self.firstIndex(atOrAfter: time, in: frameTimes)
+        if index < frameCount, frameTimes[index] == time {
+            return index
+        }
+        return max(index - 1, 0)
+    }
+
+    /// The first keyframe later than `frame`; `nil` when there is none.
+    public func keyframe(after frame: Int) -> Int? {
+        keyframes.first { $0 > frame }
+    }
+
+    /// The last keyframe earlier than `frame`; `nil` when there is none.
+    public func keyframe(before frame: Int) -> Int? {
+        keyframes.last { $0 < frame }
+    }
+
     /// Aegisub `TimeAtFrame(frame, START)`: a start that shows first on
     /// `frame`, halfway from the frame before (on a grid a format writes
     /// exactly), so a player's rounding cannot move it a frame.

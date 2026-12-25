@@ -7,6 +7,13 @@ import TranscriberCore
 /// editor (editable once the job is done).
 @Observable
 final class JobDetailViewModel {
+    enum FrameStep {
+        case previousFrame
+        case nextFrame
+        case previousKeyframe
+        case nextKeyframe
+    }
+
     private static let showsPlayerKey = "ShowsPlayer"
     private static let timingModeKey = "ShowsTimingMode"
     private static let spectrogramKey = "ShowsSpectrogram"
@@ -164,6 +171,34 @@ final class JobDetailViewModel {
     /// the video's frames are known.
     var videoFramesUnavailableReason: String? {
         mediaURL == nil ? String(localized: "These subtitles have no video.") : videoFrames.unavailableReason
+    }
+
+    /// The video frame on screen at `time`; `nil` until the frames are known.
+    func frameNumber(at time: AudioTime) -> Int? {
+        videoFrames.frames?.frame(shownAt: time)
+    }
+
+    /// "Frame 42", noting a keyframe; `nil` until the frames are known.
+    func frameDescription(at time: AudioTime) -> String? {
+        guard let frames = videoFrames.frames else { return nil }
+        let frame = frames.frame(shownAt: time)
+        return frames.keyframes.contains(frame)
+            ? String(localized: "Frame \(String(frame)) (Keyframe)")
+            : String(localized: "Frame \(String(frame))")
+    }
+
+    /// When the frame that `step` leads to from `time` appears; `nil` when
+    /// there is no such frame or the frames are not known.
+    func frameTime(_ step: FrameStep, from time: AudioTime) -> AudioTime? {
+        guard let frames = videoFrames.frames else { return nil }
+        let current = frames.frame(shownAt: time)
+        let target: Int? = switch step {
+        case .previousFrame: current > 0 ? current - 1 : nil
+        case .nextFrame: current < frames.frameCount - 1 ? current + 1 : nil
+        case .previousKeyframe: frames.keyframe(before: current)
+        case .nextKeyframe: frames.keyframe(after: current)
+        }
+        return target.map(frames.time(ofFrame:))
     }
 
     /// Shows `job`, or nothing. A finished job with written files can be edited.
