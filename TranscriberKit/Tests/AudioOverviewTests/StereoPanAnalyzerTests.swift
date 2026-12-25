@@ -43,6 +43,18 @@ struct StereoPanAnalyzerTests {
         #expect(analyzer.analyze(left: [], right: [], segments: []).isEmpty)
     }
 
+    @Test(arguments: [true, false]) func silenceDoesNotMoveALeftCue(silenceFirst: Bool) throws {
+        let audible: [Float] = [0.5, -0.5]
+        let silent: [Float] = [0, 0]
+        let left = silenceFirst ? silent + audible : audible + silent
+        let placed = analyzer.analyze(left: left, right: silent + silent, segments: [Self.cue(0, left.count)])
+        let placement = try #require(placed.first?.spatialPlacement)
+        #expect(placement.earChannel == .left)
+        #expect(placement.startPan == -1)
+        #expect(placement.endPan == -1)
+        #expect(!placement.isMoving)
+    }
+
     @Test(arguments: [1, 2]) func decodesSynthesizedWAV(channelCount: Int) throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav")
         defer { try? FileManager.default.removeItem(at: url) }

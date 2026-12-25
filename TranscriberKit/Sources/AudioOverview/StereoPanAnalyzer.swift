@@ -117,18 +117,23 @@ public struct StereoPanAnalyzer: Sendable {
                 rightSquares: first.rightSquares + last.rightSquares, dotProduct: first.dotProduct + last.dotProduct
             )
             guard overall.count > 0 else { return nil }
-            guard overall.isAudible else { return SpatialPlacement(startPan: 0, endPan: 0, earChannel: .center) }
+            guard let overallPan = overall.pan else { return SpatialPlacement(startPan: 0, endPan: 0, earChannel: .center) }
             let ear: SpatialPlacement.EarChannel
-            if overall.pan <= -panThreshold {
+            if overallPan <= -panThreshold {
                 ear = .left
-            } else if overall.pan >= panThreshold {
+            } else if overallPan >= panThreshold {
                 ear = .right
             } else if min(overall.leftRMS, overall.rightRMS) >= dualEarRMS {
                 ear = abs(overall.correlation) < dualEarMaximumCorrelation ? .dual : .center
             } else {
                 ear = .center
             }
-            return SpatialPlacement(startPan: first.pan, endPan: last.count > 0 ? last.pan : first.pan, earChannel: ear)
+            let firstPan = first.pan
+            let lastPan = last.pan
+            return SpatialPlacement(
+                startPan: firstPan ?? lastPan ?? overallPan,
+                endPan: lastPan ?? firstPan ?? overallPan, earChannel: ear
+            )
         }
     }
 
@@ -154,12 +159,11 @@ public struct StereoPanAnalyzer: Sendable {
 
         var leftRMS: Double { count > 0 ? sqrt(leftSquares / Double(count)) : 0 }
         var rightRMS: Double { count > 0 ? sqrt(rightSquares / Double(count)) : 0 }
-        var isAudible: Bool { max(leftRMS, rightRMS) >= silenceRMS }
         var correlation: Double { dotProduct / sqrt(leftSquares * rightSquares) }
-        var pan: Double {
+        var pan: Double? {
             let left = leftRMS
             let right = rightRMS
-            guard max(left, right) >= silenceRMS else { return 0 }
+            guard max(left, right) >= silenceRMS else { return nil }
             return min(max((right - left) / (right + left), -1), 1)
         }
     }
