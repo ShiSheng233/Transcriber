@@ -67,7 +67,7 @@ public struct TranscriptionPipeline: Sendable {
         }
     }
 
-    /// Choices that do not depend on the model, made per file.
+    /// Choices made per recognition, without reloading the model.
     public struct Options: Sendable {
         public var timestampHandling: MediaDecoder.TimestampHandling
         public var filter: SubtitleFilterSettings
@@ -75,6 +75,7 @@ public struct TranscriptionPipeline: Sendable {
         /// Handed the whole file's decoded audio once, before transcription,
         /// e.g. to keep a waveform without decoding the file again.
         public var audioDecoded: (@Sendable (_ samples: [Float]) -> Void)?
+        package var qwenContext = ""
 
         public init(
             timestampHandling: MediaDecoder.TimestampHandling = .followTimestamps,
@@ -142,7 +143,7 @@ public struct TranscriptionPipeline: Sendable {
     package init(
         vadModel: WhisperVADModel?,
         settings: Settings,
-        recognizeGroup: @escaping @Sendable ([Float], Bool) async throws -> GroupTranscript?
+        recognizeGroup: @escaping @Sendable ([Float], Bool, String) async throws -> GroupTranscript?
     ) {
         let detector = vadModel.map { VoiceActivityDetector(model: $0, settings: settings.vad) }
         self.init(detectSpeech: detector?.speechSpans(in:), settings: settings, recognizeGroup: recognizeGroup)
@@ -151,12 +152,12 @@ public struct TranscriptionPipeline: Sendable {
     init(
         detectSpeech: DetectSpeech?,
         settings: Settings,
-        recognizeGroup: @escaping @Sendable ([Float], Bool) async throws -> GroupTranscript?
+        recognizeGroup: @escaping @Sendable ([Float], Bool, String) async throws -> GroupTranscript?
     ) {
         self.settings = settings
         self.detectSpeech = detectSpeech
-        recognizer = .groups(GroupTranscriber(recognize: { signal, _, dropsRepetitionLoops in
-            guard let transcript = try await recognizeGroup(signal, dropsRepetitionLoops), !transcript.text.isEmpty else {
+        recognizer = .groups(GroupTranscriber(recognize: { signal, _, dropsRepetitionLoops, context in
+            guard let transcript = try await recognizeGroup(signal, dropsRepetitionLoops, context), !transcript.text.isEmpty else {
                 return nil
             }
             return transcript
@@ -184,9 +185,7 @@ public struct TranscriptionPipeline: Sendable {
         if let audioDecoded = options.audioDecoded {
             try await MediaRead.run { _ in audioDecoded(audio.samples) }
         }
-        return try await transcribe(
-            samples: audio.samples, filter: options.filter, enhanceAudioForVAD: options.enhanceAudioForVAD, progress: progress
-        )
+        return try await transcribe(samples: audio.samples, options: options, progress: progress)
     }
 
     /// Audio decoded on each side of a range, so the VAD and the model hear
@@ -208,7 +207,7 @@ public struct TranscriptionPipeline: Sendable {
         let decoder = MediaDecoder(timestampHandling: options.timestampHandling)
         let slice = try await MediaRead.run { try decoder.decodeAudio(at: url, in: offset..<sliceEnd, read: $0) }
         guard !slice.isEmpty else { return [] }
-        let segments = try await transcribe(samples: slice, filter: options.filter, enhanceAudioForVAD: options.enhanceAudioForVAD)
+        let segments = try await transcribe(samples: slice, options: options)
         return segments.compactMap { segment in
             let segmentStart = segment.start + offset
             let segmentEnd = segment.end + offset
@@ -226,11 +225,21 @@ public struct TranscriptionPipeline: Sendable {
         enhanceAudioForVAD: Bool = false,
         progress: @escaping @Sendable (Progress) -> Void = { _ in }
     ) async throws -> [TimedText] {
+        try await transcribe(
+            samples: samples, options: Options(filter: filter, enhanceAudioForVAD: enhanceAudioForVAD), progress: progress
+        )
+    }
+
+    private func transcribe(
+        samples: [Float],
+        options: Options,
+        progress: @escaping @Sendable (Progress) -> Void = { _ in }
+    ) async throws -> [TimedText] {
         let vadSamples: [Float]?
         var speech: [SpeechSpan] = []
         if let detectSpeech {
             progress(.detectingSpeech)
-            if enhanceAudioForVAD {
+            if options.enhanceAudioForVAD {
                 try Task.checkCancellation()
                 vadSamples = SpeechAudioEnhancer.enhance(samples)
                 try Task.checkCancellation()
@@ -245,6 +254,7 @@ public struct TranscriptionPipeline: Sendable {
             vadSamples = nil
         }
 
+        let filter = options.filter
         let segments: [TimedText]
         switch recognizer {
         case .chunks(let chunkTranscriber):
@@ -259,7 +269,7 @@ public struct TranscriptionPipeline: Sendable {
             progress(.plannedChunks(count: groups.count))
             segments = try await transcribeConcurrently(groups, progress: progress) { group in
                 try await groupTranscriber.transcribe(
-                    group, of: samples, dropsRepetitionLoops: filter.dropsRepetitionLoops, progress: progress
+                    group, of: samples, dropsRepetitionLoops: filter.dropsRepetitionLoops, qwenContext: options.qwenContext, progress: progress
                 )
             }
         }
