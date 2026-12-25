@@ -2,7 +2,7 @@ import Accelerate
 import libavutil
 import libswresample
 
-/// Converts decoded frames to 16 kHz mono signed 16-bit samples with
+/// Converts decoded frames to 16 kHz packed signed 16-bit samples with
 /// libswresample's default options, like PyAV's `AudioResampler(format="s16",
 /// layout="mono", rate=16000)` in the original, then to `Float` / 32768.
 ///
@@ -18,15 +18,17 @@ final class AudioResampler {
     private static let fillAndTrimOnly = 1.0
 
     private let followsTimestamps: Bool
+    private let channelCount: Int
     let maximumSamples: Int?
     private var context: OpaquePointer?
     private var inputFormat: InputFormat?
     private var resampledInt16: [Int16] = []
     private var resampledFloat: [Float] = []
 
-    init(followsTimestamps: Bool, maximumSamples: Int? = nil) {
+    init(followsTimestamps: Bool, maximumSamples: Int? = nil, channelCount: Int32 = 1) {
         self.followsTimestamps = followsTimestamps
         self.maximumSamples = maximumSamples
+        self.channelCount = Int(channelCount)
     }
 
     deinit {
@@ -79,13 +81,13 @@ final class AudioResampler {
             av_channel_layout_copy(&inputLayout, &frame.pointee.ch_layout)
         }
         defer { av_channel_layout_uninit(&inputLayout) }
-        var monoLayout = AVChannelLayout()
-        av_channel_layout_default(&monoLayout, 1)
-        defer { av_channel_layout_uninit(&monoLayout) }
+        var outputLayout = AVChannelLayout()
+        av_channel_layout_default(&outputLayout, Int32(channelCount))
+        defer { av_channel_layout_uninit(&outputLayout) }
 
         var status = swr_alloc_set_opts2(
             &context,
-            &monoLayout, AV_SAMPLE_FMT_S16, Self.outputSampleRate,
+            &outputLayout, AV_SAMPLE_FMT_S16, Self.outputSampleRate,
             &inputLayout, AVSampleFormat(frame.pointee.format), frame.pointee.sample_rate,
             0, nil
         )
@@ -107,9 +109,10 @@ final class AudioResampler {
     ) throws {
         while true {
             let available = max(swr_get_out_samples(context, inputSampleCount), 1)
-            let capacity = maximumSamples.map { Int32(min(Int(available), $0 - output.count + 1)) } ?? available
-            if resampledInt16.count < Int(capacity) {
-                resampledInt16.append(contentsOf: repeatElement(0, count: Int(capacity) - resampledInt16.count))
+            let capacity = maximumSamples.map { Int32(min(Int(available), $0 - output.count / channelCount + 1)) } ?? available
+            let packedCapacity = Int(capacity) * channelCount
+            if resampledInt16.count < packedCapacity {
+                resampledInt16.append(contentsOf: repeatElement(0, count: packedCapacity - resampledInt16.count))
             }
             let produced = resampledInt16.withUnsafeMutableBytes { buffer in
                 var plane = buffer.baseAddress?.assumingMemoryBound(to: UInt8.self)
@@ -118,11 +121,11 @@ final class AudioResampler {
             guard produced >= 0 else {
                 throw MediaDecodingError.decodingFailed(FFmpegError(code: produced))
             }
-            if let maximumSamples, Int(produced) > maximumSamples - output.count {
+            if let maximumSamples, Int(produced) > maximumSamples - output.count / channelCount {
                 throw SampleLimitExceeded.exceeded
             }
             if produced > 0 {
-                appendConvertedSamples(Int(produced), to: &output)
+                appendConvertedSamples(Int(produced) * channelCount, to: &output)
             }
             // With input, one call converts everything; when flushing, repeat until drained.
             if input != nil || produced == 0 {

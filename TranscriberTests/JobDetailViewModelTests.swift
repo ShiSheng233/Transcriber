@@ -67,6 +67,25 @@ final class JobDetailViewModelTests {
         #expect(!makeViewModel().waveform.showsSpectrogram)
     }
 
+    @Test func spatialSubtitlesAreOptInAndTheChoiceIsRemembered() {
+        let detail = makeViewModel()
+        #expect(!detail.isSpatialStageEnabled)
+        detail.toggleSpatialStage()
+        #expect(detail.isSpatialStageEnabled)
+        let relaunched = makeViewModel()
+        #expect(relaunched.isSpatialStageEnabled)
+        relaunched.toggleSpatialStage()
+        #expect(!makeViewModel().isSpatialStageEnabled)
+    }
+
+    @Test func spatialPreviewStaysCenteredWithoutAnalyzedAudio() {
+        let detail = makeViewModel()
+        detail.show(Self.editingJob(mediaURL: nil))
+        detail.toggleSpatialStage()
+        #expect(detail.currentSpatialPlacement == nil)
+        #expect(detail.currentSpatialPan == nil)
+    }
+
     @Test func playerVolumeAndMuteAreRemembered() {
         makeViewModel().setPlayerVolume(0.25, isMuted: true)
         let relaunched = makeViewModel()

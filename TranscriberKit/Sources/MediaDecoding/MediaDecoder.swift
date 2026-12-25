@@ -36,6 +36,22 @@ public struct MediaDecoder: Sendable {
         return DecodedAudio(samples: output.takeSamples(), timestampJumps: output.timestampJumps)
     }
 
+    public func decodeStereoAudio(at url: URL) throws -> DecodedStereoAudio {
+        try Task.checkCancellation()
+        let input = try MediaInput(url: url)
+        let stereoChannelCount: Int32 = 2
+        var left: [Float] = []
+        var right: [Float] = []
+        _ = try decode(input, deliveringEvery: Self.defaultChunkSize * Int(stereoChannelCount), channelCount: stereoChannelCount) { samples in
+            for index in stride(from: 0, to: samples.count, by: Int(stereoChannelCount)) {
+                left.append(samples[index])
+                right.append(samples[index + 1])
+            }
+        }
+        try Task.checkCancellation()
+        return DecodedStereoAudio(left: left, right: right, isStereo: input.channelCount >= stereoChannelCount)
+    }
+
     /// Keep up to 110 MiB of samples in memory. For longer or unmeasured
     /// inputs spool one minute at a time, with a ceiling of 1.72 GiB on disk.
     package func prefetchAudio(
@@ -186,12 +202,16 @@ public struct MediaDecoder: Sendable {
     public static let defaultChunkSize = 60 * AudioTime.sampleRate
 
     private func decode(
-        _ input: MediaInput, deliveringEvery chunkSize: Int?, prefetchBudget: AudioTime? = nil, consume: ([Float]) throws -> Void
+        _ input: MediaInput, deliveringEvery chunkSize: Int?, prefetchBudget: AudioTime? = nil,
+        channelCount: Int32 = 1, consume: ([Float]) throws -> Void
     ) throws -> Output {
-        let resampler = AudioResampler(followsTimestamps: timestampHandling == .followTimestamps, maximumSamples: prefetchBudget?.samples)
+        let resampler = AudioResampler(
+            followsTimestamps: timestampHandling == .followTimestamps, maximumSamples: prefetchBudget?.samples,
+            channelCount: channelCount
+        )
         var output = Output(resampler: resampler, timeBase: input.timeBase)
         try readFrames(from: input) { frame in
-            try output.append(frame)
+            try output.append(frame, recordsJumps: channelCount == 1)
             if let chunkSize, output.samples.count >= chunkSize {
                 try consume(output.takeSamples())
             }
@@ -320,6 +340,7 @@ private final class MediaInput {
     let formatContext: UnsafeMutablePointer<AVFormatContext>
     let codecContext: UnsafeMutablePointer<AVCodecContext>
     let audioStreamIndex: Int32
+    let channelCount: Int32
     /// The unit of the stream's packet and frame timestamps.
     let timeBase: AVRational
     private let streamDuration: Int64
@@ -358,6 +379,7 @@ private final class MediaInput {
         }
         self.formatContext = formatContext
         self.audioStreamIndex = audioStream.pointee.index
+        self.channelCount = audioStream.pointee.codecpar.pointee.ch_layout.nb_channels
         self.timeBase = audioStream.pointee.time_base
         self.streamDuration = audioStream.pointee.duration
     }
