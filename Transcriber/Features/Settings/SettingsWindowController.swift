@@ -79,10 +79,14 @@ final class SettingsTabViewController: NSTabViewController {
         guard let window = view.window, contentSize.height > 0 else {
             return
         }
-        let frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: contentSize))
         var newFrame = window.frame
-        newFrame.origin.y += newFrame.height - frame.height  // keep the top edge
-        newFrame.size = frame.size
+        newFrame.size = window.frameRect(forContentRect: NSRect(origin: .zero, size: contentSize)).size
+        newFrame.origin.y = window.frame.maxY - newFrame.height
+        if let visibleFrame = (window.screen ?? NSScreen.main)?.visibleFrame {
+            newFrame.size.height = min(newFrame.height, visibleFrame.height)
+            let top = min(window.frame.maxY, visibleFrame.maxY)
+            newFrame.origin.y = max(visibleFrame.minY, top - newFrame.height)
+        }
         if newFrame != window.frame {
             window.setFrame(newFrame, display: true, animate: animated)
         }
