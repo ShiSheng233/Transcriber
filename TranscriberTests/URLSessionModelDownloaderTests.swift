@@ -43,6 +43,17 @@ final class URLSessionModelDownloaderTests {
         #expect(FileManager.default.fileExists(atPath: installedManifest.path))
     }
 
+    @Test func replacesAnExistingAssetWithTheWrongHash() async throws {
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("ab".utf8).write(to: destination)
+        let downloader = URLSessionModelDownloader { _, partial, _ in
+            try Data("abc".utf8).write(to: partial)
+        }
+        try await runInstall(downloader)
+        #expect(try Data(contentsOf: destination) == Data("abc".utf8))
+        #expect(ModelCatalog.scan(modelsDirectory).models.map(\.id) == [model.id])
+    }
+
     @Test func aWrongHashLeavesNoPartialFileOrDiscoverableModel() async throws {
         let downloader = URLSessionModelDownloader { _, partial, _ in
             try Data("bad".utf8).write(to: partial)
