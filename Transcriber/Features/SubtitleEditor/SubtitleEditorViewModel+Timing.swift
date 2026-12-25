@@ -69,7 +69,8 @@ extension SubtitleEditorViewModel {
     }
 
     var canSplitAtPlayback: Bool {
-        guard canEditSelection, let line = activeLine else { return false }
+        guard canEditSelection, let index = activeIndex else { return false }
+        let line = lines[index]
         return line.start < playbackTime && playbackTime < line.end
     }
 

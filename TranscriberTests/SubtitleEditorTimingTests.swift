@@ -267,6 +267,22 @@ struct SubtitleEditorTimingTests {
         #expect(editor.lines == [TestLines.line(0, 250, "a"), TestLines.line(250, 1_000, "bcd")])
     }
 
+    @Test func splitAtPlayheadUsesCommittedBoundsEvenWithADraft() {
+        let lines = [TestLines.line(0, 1_000, "abcd")]
+        let editor = TestLines.editor(lines)
+        editor.select([0])
+        editor.previewEnd(of: 0, to: ms(1_500), movesNeighbours: false)
+        editor.playbackTimeChanged(to: ms(1_250), isPlaying: false)
+        #expect(!editor.canSplitAtPlayback)
+        editor.splitAtPlayback(atCharacter: nil)
+        #expect(editor.lines == lines)
+        #expect(editor.hasTimingPreview)
+
+        editor.previewStart(of: 0, to: ms(500), movesNeighbours: false)
+        editor.playbackTimeChanged(to: ms(250), isPlaying: false)
+        #expect(editor.canSplitAtPlayback)
+    }
+
     @Test func overlappingLinesAreMarkedAgainstTheActiveLine() {
         let editor = TestLines.editor([TestLines.line(0, 1_500, "a"), TestLines.line(1_000, 2_000, "b"), TestLines.line(3_000, 4_000, "c")])
         editor.select([0])
