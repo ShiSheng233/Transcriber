@@ -1,4 +1,5 @@
 import AudioOverview
+import CoreMedia
 import Foundation
 import Observation
 import TranscriberCore
@@ -185,6 +186,22 @@ final class JobDetailViewModel {
         return frames.keyframes.contains(frame)
             ? String(localized: "Frame \(String(frame)) (Keyframe)")
             : String(localized: "Frame \(String(frame))")
+    }
+
+    /// The playhead while playing at `seconds`, rounded down: rounding to the
+    /// nearest sample would reach a frame that is not on screen yet.
+    func playheadTime(playingAt seconds: Double) -> AudioTime {
+        AudioTime(samples: Int(max(seconds, 0) * Double(AudioTime.sampleRate)))
+    }
+
+    /// Where to seek to show the frame appearing at `time`: a thousandth of a
+    /// sample later, which covers the tolerance of `VideoFrames.time` and
+    /// still reads back as `time`.
+    func seekTarget(for time: AudioTime) -> CMTime {
+        let ticksPerSample: CMTimeValue = 1_000
+        return CMTime(
+            value: CMTimeValue(time.samples) * ticksPerSample + 1,
+            timescale: CMTimeScale(AudioTime.sampleRate) * CMTimeScale(ticksPerSample))
     }
 
     /// When the frame that `step` leads to from `time` appears; `nil` when

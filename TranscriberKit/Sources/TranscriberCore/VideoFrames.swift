@@ -63,6 +63,14 @@ public struct VideoFrames: Hashable, Sendable {
         return AudioTime(samples: Int(clamping: Int128(edge.samples) + samples))
     }
 
+    /// The `AudioTime` of a frame appearing at `seconds`, rounded up so that it
+    /// is never before the frame. The tolerance, in samples, keeps the
+    /// floating-point noise of a whole sample from adding one.
+    public static func time(ofFrameAppearingAt seconds: Double) -> AudioTime {
+        let tolerance = 0.001
+        return AudioTime(samples: Int((seconds * Double(AudioTime.sampleRate) - tolerance).rounded(.up)))
+    }
+
     /// Aegisub `FrameAtTime(time, START)`: the first frame shown at or after
     /// `time`, the one a line starting then appears on.
     public func firstFrame(shownFrom time: AudioTime) -> Int {

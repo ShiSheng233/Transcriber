@@ -253,7 +253,7 @@ final class JobDetailViewController: NSViewController {
         let paused = viewModel.editor.playbackTime  // read while playing too, so `render()` follows it
         let seconds = player.currentTime().seconds
         guard player.rate > 0, seconds.isFinite else { return paused }
-        return AudioTime(seconds: max(seconds, 0))
+        return viewModel.playheadTime(playingAt: seconds)
     }
 
     private func renderFrameLabel() {
@@ -458,11 +458,7 @@ final class JobDetailViewController: NSViewController {
         guard let time = viewModel.frameTime(step, from: playheadTime) else { return }
         player.pause()
         clearPlaybackEnd()
-        // Frame times are rounded to samples, so the exact value can fall just
-        // before the frame. Seek almost half a sample later, which is inside
-        // the frame and still reads back as the same `AudioTime`.
-        let target = CMTime(value: CMTimeValue(time.samples) * 1_000 + 499, timescale: CMTimeScale(AudioTime.sampleRate) * 1_000)
-        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+        player.seek(to: viewModel.seekTarget(for: time), toleranceBefore: .zero, toleranceAfter: .zero)
         viewModel.playbackTimeChanged(to: time.seconds)
         if viewModel.showsWaveform {
             viewModel.waveform.follow(playhead: time, width: Double(waveformView.bounds.width))

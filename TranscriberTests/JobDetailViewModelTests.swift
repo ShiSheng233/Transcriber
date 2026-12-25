@@ -1,4 +1,5 @@
 import AudioOverview
+import CoreMedia
 import Foundation
 import Testing
 import TranscriberCore
@@ -189,6 +190,22 @@ final class JobDetailViewModelTests {
         #expect(detail.editor.spellingLanguage == "en")
         detail.show(nil)
         #expect(detail.editor.spellingLanguage == nil)
+    }
+
+    @Test func thePlayheadWhilePlayingDoesNotReachAFrameEarly() {
+        let detail = makeViewModel()
+        let justBefore = 0.1 - 0.000_02
+        #expect(detail.playheadTime(playingAt: justBefore) == AudioTime(samples: 1_599))
+        #expect(detail.playheadTime(playingAt: -1) == .zero)
+    }
+
+    @Test func aFrameSeekIsJustAfterTheFrameAndReadsBackAsItsTime() {
+        let detail = makeViewModel()
+        for sample in Array(0..<10_000) + Array(100_000_000..<100_010_000) {
+            let target = detail.seekTarget(for: AudioTime(samples: sample))
+            #expect(target > CMTime(value: CMTimeValue(sample), timescale: 16_000))
+            #expect(AudioTime(seconds: target.seconds) == AudioTime(samples: sample))
+        }
     }
 
     @Test func showingNothingClearsTheEditor() {
