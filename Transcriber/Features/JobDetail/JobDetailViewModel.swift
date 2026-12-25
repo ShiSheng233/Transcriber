@@ -62,7 +62,7 @@ final class JobDetailViewModel {
     private var spatialPlacements: [CueTime: SpatialPlacement] = [:]
     @ObservationIgnored private var spatialAnalysisURL: URL?
     @ObservationIgnored private var spatialAnalysisTimes: [CueTime] = []
-    @ObservationIgnored private var spatialAnalysisTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var spatialAnalysisTask: Task<Void, Never>?
 
     /// Edits to the shown job, for the queue to keep.
     @ObservationIgnored var onEdit: (UUID, [TimedText]) -> Void = { _, _ in }
@@ -176,17 +176,19 @@ final class JobDetailViewModel {
     }
 
     private func updateSpatialAnalysis() {
-        let url = isSpatialStageEnabled && !editor.lines.isEmpty ? mediaURL : nil
+        let url = isSpatialStageEnabled && showsVideo && !editor.lines.isEmpty ? mediaURL : nil
         let lines = url == nil ? [] : editor.lines
         let times = lines.map(CueTime.init)
         guard url != spatialAnalysisURL || times != spatialAnalysisTimes else { return }
         spatialAnalysisTask?.cancel()
+        spatialAnalysisTask = nil
         if url != spatialAnalysisURL { spatialPlacements = [:] }
         spatialAnalysisURL = url
         spatialAnalysisTimes = times
         guard let url else { return }
 
         spatialAnalysisTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
             let worker = Task.detached(priority: .utility) {
                 try StereoPanAnalyzer().analyze(mediaAt: url, segments: lines)
             }
@@ -248,6 +250,7 @@ final class JobDetailViewModel {
         if !showsWaveform { editor.cancelTimingPreview() }
         waveform.show(showsWaveform ? mediaURL : nil)
         videoFrames.show(showsPlayerArea ? mediaURL : nil)
+        updateSpatialAnalysis()
     }
 
     /// Why keyframe snapping and frame alignment are unavailable; `nil` when
@@ -311,7 +314,6 @@ final class JobDetailViewModel {
             subtitleMode = nil
             mediaURL = nil
             editor.load([], isEditable: false)
-            updateSpatialAnalysis()
             waveform.setSpeechSpans([])
             updateLoadedMedia()
             subtitlesPlaceholder = nil
@@ -329,8 +331,8 @@ final class JobDetailViewModel {
             updateLoadedMedia()
         } else {
             editor.follow(job.segments, originalLines: job.linesBeforeLanguageModel, isEditable: isEditable)
+            updateSpatialAnalysis()
         }
-        updateSpatialAnalysis()
         waveform.setSpeechSpans(job.speechSpans)
         let isEmpty = editor.lines.isEmpty
         subtitlesPlaceholder = switch job.status {
