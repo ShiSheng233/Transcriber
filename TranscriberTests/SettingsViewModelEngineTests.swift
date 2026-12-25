@@ -30,6 +30,27 @@ final class SettingsViewModelEngineTests {
         #expect(engine.backend == backend)
     }
 
+    @Test func audioEnhancementDefaultsOffAndSurvivesEncoding() throws {
+        let decoder = JSONDecoder()
+        for json in ["{}", #"{"enhanceAudioForVAD":"invalid"}"#] {
+            #expect(try !decoder.decode(AppSettings.self, from: Data(json.utf8)).enhanceAudioForVAD)
+        }
+        var settings = AppSettings.defaults
+        settings.enhanceAudioForVAD = true
+        #expect(try decoder.decode(AppSettings.self, from: JSONEncoder().encode(settings)) == settings)
+    }
+
+    @Test func audioEnhancementChoiceSurvivesRelaunchAndReachesTheQueue() {
+        let store = SettingsStore(userDefaults: defaults)
+        let keys = KeysInMemory()
+        let viewModel = SettingsViewModel(store: store, apiKeyStore: keys, library: ModelLibrary(settingsStore: store))
+        #expect(!viewModel.settings.enhanceAudioForVAD)
+        viewModel.setEnhanceAudioForVAD(true)
+        #expect(SettingsStore(userDefaults: defaults).settings.queueConfiguration(apiKeys: keys).enhanceAudioForVAD)
+        viewModel.setEnhanceAudioForVAD(false)
+        #expect(!SettingsStore(userDefaults: defaults).settings.queueConfiguration(apiKeys: keys).enhanceAudioForVAD)
+    }
+
     @Test func whisperCPUUsesTheSameWeightsAsMetalAndRequiresTheONNXVoiceDetector() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
