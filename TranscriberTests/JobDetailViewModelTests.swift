@@ -86,6 +86,25 @@ final class JobDetailViewModelTests {
         #expect(detail.currentSpatialPan == nil)
     }
 
+    @Test func hidingThePlayerPreventsAndCancelsSpatialAnalysis() throws {
+        let detail = makeViewModel()
+        detail.togglePlayer()
+        detail.toggleSpatialStage()
+        detail.show(Self.editingJob())
+        #expect(!detail.showsVideo)
+        #expect(detail.spatialAnalysisTask == nil)
+
+        detail.togglePlayer()
+        let analysis = try #require(detail.spatialAnalysisTask)
+        #expect(!analysis.isCancelled)
+        detail.togglePlayer()
+        #expect(analysis.isCancelled)
+        #expect(detail.spatialAnalysisTask == nil)
+
+        detail.show(Self.editingJob())
+        #expect(detail.spatialAnalysisTask == nil)
+    }
+
     @Test func playerVolumeAndMuteAreRemembered() {
         makeViewModel().setPlayerVolume(0.25, isMuted: true)
         let relaunched = makeViewModel()
