@@ -107,6 +107,10 @@ let package = Package(
             ]
         ),
         .testTarget(
+            name: "TranscriberCLITests",
+            dependencies: ["transcriber-cli", "SubtitleExport", "TranscriberCore"]
+        ),
+        .testTarget(
             name: "TranscriberCoreTests",
             dependencies: ["TranscriberCore"]
         ),
