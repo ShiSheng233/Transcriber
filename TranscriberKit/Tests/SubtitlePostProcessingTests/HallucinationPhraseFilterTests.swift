@@ -18,10 +18,14 @@ struct HallucinationPhraseFilterTests {
     }
 
     @Test(arguments: [
+        "ご視聴ありがとうございます",
         "ご視聴ありがとうございました",
         "ご視聴、ありがとうございました！",
+        "ご視聴いただき、誠にありがとうございます。",
+        "最後までご視聴下さり、本当にありがとうございます！",
         "最後までご視聴いただきありがとうございました。",
         "チャンネル登録よろしくお願いします",
+        "ご視聴ありがとうございます。チャンネル登録お願いします",
         "ご視聴ありがとうございました。チャンネル登録お願いします",
         "高評価とチャンネル登録をお願いします",
         "字幕制作：山田",
@@ -38,6 +42,9 @@ struct HallucinationPhraseFilterTests {
         "チャンネル登録したの？",
         "字幕を見て",
         "ありがとうございます",
+        "いつも見てくださりありがとうございます",
+        "ご視聴ありがとうございます。では、今日のテーマに入りましょう",
+        "会員の皆さん、ご視聴ありがとうございます",
         "今日はありがとうございました、また来てね",
         "谢谢你来看我",
     ])
@@ -54,6 +61,11 @@ struct HallucinationPhraseFilterTests {
 
     @Test func keepsClosingInConversation() {
         let lines = Self.dialogueAround("ありがとうございました", at: 590)
+        #expect(HallucinationPhraseFilter.filtered(lines, audioDuration: Self.tenMinutes) == lines)
+    }
+
+    @Test func keepsLineThatNormalizesToEmpty() {
+        let lines = Self.dialogueAround("！？", at: 590)
         #expect(HallucinationPhraseFilter.filtered(lines, audioDuration: Self.tenMinutes) == lines)
     }
 

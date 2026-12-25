@@ -17,7 +17,7 @@ public enum HallucinationPhraseFilter {
     /// Whole-line patterns, matched against the normalized line.
     private static let creditPatterns: [NSRegularExpression] = [
         // Japanese
-        #"(最後まで)?ご(視聴|清聴|覧)(いただき|頂き|くださり|下さり)?(まことに|誠に|本当に)?ありがとうございました?"#,
+        #"(最後まで)?ご(視聴|清聴|覧)(いただき|頂き|くださり|下さり)?(まことに|誠に|本当に)?ありがとうございま(す|した)"#,
         #"(高評価(と|や)?)?チャンネル登録(と高評価)?(を|も)?(よろしく|宜しく)?(お願い(します|いたします|致します))?"#,
         #"高評価(を|も)?(よろしく|宜しく)?(お願い(します|いたします|致します))?"#,
         #"次回(も|を)お楽しみに"#,
