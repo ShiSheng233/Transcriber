@@ -52,7 +52,9 @@ struct JobInspectorContent: Equatable {
             facts.append(Fact(name: String(localized: "Translated into"), value: language))
         }
         if !job.segments.isEmpty {
-            facts.append(Fact(name: String(localized: "Subtitles"), value: job.segments.count.formatted()))
+            if job.kind != .subtitleEditing {
+                facts.append(Fact(name: String(localized: "Subtitles"), value: job.segments.count.formatted()))
+            }
             // Only finished speech recognition says how sure it was.
             let doubtful = job.segments.count { $0.confidence?.isDoubtful == true }
             if job.status == .completed, doubtful > 0 {

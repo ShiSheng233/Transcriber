@@ -37,7 +37,7 @@ final class JobDetailViewController: NSViewController {
     private let emptyState = EmptyStateView(
         symbolName: "captions.bubble",
         title: String(localized: "No File Selected"),
-        message: String(localized: "Select a file in the list to play it with its subtitles.")
+        message: ""
     )
     private let splitView = NSSplitView()
     private var binder: ObservationBinder?
@@ -105,7 +105,7 @@ final class JobDetailViewController: NSViewController {
             subtitleOverlay.frame = overlay.bounds
             subtitleOverlay.autoresizingMask = [.width, .height]
             overlay.addSubview(subtitleOverlay)
-            playerNote.stringValue = String(localized: "macOS cannot play this file, so there is no preview.")
+            playerNote.stringValue = String(localized: "Preview unavailable for this file.")
             playerNote.alignment = .center
             playerNote.isSelectable = false
             playerNote.isHidden = true
@@ -289,15 +289,15 @@ final class JobDetailViewController: NSViewController {
         if isQueueEmpty {
             emptyState.update(
                 symbolName: "waveform.badge.plus",
-                title: String(localized: "Add Files to Subtitle"),
+                title: String(localized: "Add Files"),
                 message: String(localized: "Drop audio or video to transcribe, or SRT and VTT subtitles to edit or translate.")
             )
-            emptyState.setAction(title: String(localized: "Add Files…")) { [weak self] in self?.onAddFiles() }
+            emptyState.setAction(title: String(localized: "Choose Files…")) { [weak self] in self?.onAddFiles() }
         } else {
             emptyState.update(
                 symbolName: "captions.bubble",
                 title: String(localized: "No File Selected"),
-                message: String(localized: "Select a file in the list to play it with its subtitles.")
+                message: ""
             )
             emptyState.setAction(title: nil)
         }

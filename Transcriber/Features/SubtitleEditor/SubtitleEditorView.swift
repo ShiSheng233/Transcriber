@@ -30,7 +30,6 @@ final class SubtitleEditorView: NSView {
     private let sourceLabel = NSTextField(wrappingLabelWithString: "")
     private let startField = NSTextField()
     private let endField = NSTextField()
-    private let durationLabel = NSTextField(labelWithString: "")
     private let characterCountLabel = NSTextField(labelWithString: "")
     private let textView = SubtitleTextView()
     /// In the empty edit box while no line is selected.
@@ -219,13 +218,11 @@ final class SubtitleEditorView: NSView {
         startField.setAccessibilityLabel(String(localized: "Start"))
         endField.setAccessibilityLabel(String(localized: "End"))
         textView.setAccessibilityLabel(String(localized: "Subtitle text"))
-        durationLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
-        durationLabel.textColor = .secondaryLabelColor
         characterCountLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
         characterCountLabel.toolTip = String(localized: "Characters in the longest line / limit")
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let timeRow = NSStackView(views: [startField, NSTextField(labelWithString: "→"), endField, durationLabel, spacer, characterCountLabel])
+        let timeRow = NSStackView(views: [startField, NSTextField(labelWithString: "→"), endField, spacer, characterCountLabel])
         timeRow.spacing = 6
 
         textView.font = .systemFont(ofSize: NSFont.systemFontSize + 2)
@@ -355,7 +352,6 @@ final class SubtitleEditorView: NSView {
         let source = viewModel.showsSourceColumn ? viewModel.activeSource : nil
         sourceLabel.stringValue = source ?? ""
         sourceLabel.isHidden = source == nil
-        durationLabel.stringValue = line == nil ? "" : String(localized: "Duration \(viewModel.activeDuration)")
         if let count = viewModel.characterCount {
             characterCountLabel.stringValue = "\(count.count)/\(count.limit)"
             characterCountLabel.textColor = count.count > count.limit ? .systemRed : .secondaryLabelColor

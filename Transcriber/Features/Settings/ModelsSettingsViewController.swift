@@ -23,11 +23,11 @@ final class ModelsSettingsViewController: SettingsPaneViewController {
         return SettingsForm.page([
             SettingsForm.section(String(localized: "Models Folder"), rows: [
                 SettingsForm.row(control: folderControls),
-            ], footer: String(localized: "One folder per model, each with a model.json. Models that use speech detection also need vad/.")),
+            ], footer: String(localized: "Each model needs its own folder with model.json. Speech detection also needs vad/.")),
             SettingsForm.section(String(localized: "Cohere Transcribe 2"), rows: [
                 SettingsForm.row(String(localized: "Spoken language"), control: cohereLanguage),
                 SettingsForm.row(String(localized: "Detect speech first"), description: String(localized: "With the ASMR voice activity model"), control: cohereVAD),
-            ], footer: String(localized: "Model Default uses the language in model.json. Without speech detection all audio is processed; words are aligned either way. Changes apply when you add files or switch a job to Cohere.")),
+            ], footer: String(localized: "Model Default reads the language from model.json. Both modes align words; turning off detection processes all audio. Changes apply when adding files or switching a job to Cohere.")),
             SettingsForm.section(String(localized: "Installed Models"), rows: [statusStack]),
         ])
     }
@@ -80,7 +80,7 @@ final class ModelsSettingsViewController: SettingsPaneViewController {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.prompt = String(localized: "Choose")
-        panel.message = String(localized: "Choose the folder that holds the model folders.")
+        panel.message = String(localized: "Choose the models folder.")
         panel.directoryURL = viewModel.settings.modelsDirectory
         panel.beginSheetModal(for: window) { [weak self] response in
             if response == .OK, let url = panel.url {

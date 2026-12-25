@@ -33,13 +33,17 @@ struct JobInspectorContentTests {
 
     @Test func factsLeaveOutWhatIsNotKnown() {
         var job = Job(editing: source, mediaURL: nil, lines: [])
-        func facts() -> [String] {
+        func facts(_ job: Job) -> [String] {
             JobInspectorContent(job: job, isEdited: false, isQueueRunning: false, canRetry: false).facts.map { "\($0.name): \($0.value)" }
         }
         #expect(nextStep(job) == .translate)
-        #expect(facts() == ["Task: Editing"])
+        #expect(facts(job) == ["Task: Editing"])
         job.segments = Array(TestLines.three.prefix(2))
         job.translationLanguage = "English"
-        #expect(facts() == ["Task: Editing", "Translated into: English", "Subtitles: 2"])
+        #expect(facts(job) == ["Task: Editing", "Translated into: English"])
+
+        var translation = Job(subtitlesAt: source, mediaURL: nil)
+        translation.segments = job.segments
+        #expect(facts(translation) == ["Task: Translation", "Subtitles: 2"])
     }
 }

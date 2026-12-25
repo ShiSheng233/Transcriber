@@ -43,7 +43,7 @@ final class OutputSettingsViewController: SettingsPaneViewController {
         return SettingsForm.page([
             SettingsForm.section(String(localized: "Formats"), rows: [
                 SettingsForm.row(control: formatsStack),
-            ], footer: String(localized: "SRT, VTT and LRC match the original tool's files; ASS adds a default style.")),
+            ], footer: String(localized: "ASS includes a default style.")),
             SettingsForm.section(String(localized: "Location"), rows: [
                 SettingsForm.row(String(localized: "Save subtitles"), control: locationPopUp),
                 folderRow,
@@ -67,7 +67,7 @@ final class OutputSettingsViewController: SettingsPaneViewController {
                 filterRow(String(localized: "Drop filler-only lines"),
                           description: String(localized: "Lines made only of hesitation sounds"),
                           option: \.dropsFillerLines),
-            ], footer: String(localized: "All off gives the original tool's subtitles; short replies can also be removed.")),
+            ]),
             SettingsForm.section(String(localized: "Text and Timing"), rows: [
                 filterRow(String(localized: "Normalize text"),
                           description: String(localized: "Even out character widths, ellipses and punctuation"),
@@ -79,9 +79,9 @@ final class OutputSettingsViewController: SettingsPaneViewController {
                           description: String(localized: "Cut a line that repeats itself, keep the rest"),
                           option: \.repairsLoopingLines),
                 filterRow(String(localized: "Fix timing"),
-                          description: String(localized: "5/6–7 s on screen, small gaps closed"),
+                          description: String(localized: "Limits cues to 6–7 s and closes small gaps"),
                           option: \.fixesTiming),
-            ], footer: String(localized: "Off by default, so the subtitles match the original tool.")),
+            ]),
         ])
     }
 

@@ -3,10 +3,9 @@ import TranscriberCore
 
 /// The bottom of the sidebar. While working: the step and file on the first
 /// line, a progress bar with "153/309 · about 4 min left" on the second.
-/// When idle: the last outcome. The button opens the full log.
+/// The button opens the full log.
 final class ActivityStatusBar: NSView {
     private let viewModel: ActivityViewModel
-    private let statusIcon = NSImageView()
     private let stepLabel = NSTextField(labelWithString: "")
     private let positionLabel = NSTextField(labelWithString: "")
     private let progressBar = NSProgressIndicator()
@@ -34,7 +33,6 @@ final class ActivityStatusBar: NSView {
         progressRow.distribution = .fill  // the bar takes all the width the label leaves
         super.init(frame: .zero)
 
-        statusIcon.symbolConfiguration = .init(pointSize: 11, weight: .regular)
         stepLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
         stepLabel.lineBreakMode = .byTruncatingMiddle
         stepLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -49,7 +47,7 @@ final class ActivityStatusBar: NSView {
         logButton.setContentHuggingPriority(.required, for: .horizontal)
         logButton.toolTip = String(localized: "Show Activity (⌥⌘L)")
 
-        let firstLine = NSStackView(views: [statusIcon, stepLabel, positionLabel])
+        let firstLine = NSStackView(views: [stepLabel, positionLabel])
         firstLine.spacing = 5
         let lines = NSStackView(views: [firstLine, progressRow])
         lines.orientation = .vertical
@@ -96,11 +94,9 @@ final class ActivityStatusBar: NSView {
             let file = viewModel.runningFileName.map { " · \($0)" } ?? ""
             stepLabel.stringValue = step + file
             stepLabel.textColor = .labelColor
-            stepLabel.lineBreakMode = .byTruncatingMiddle  // keep the file name's end
             stepLabel.toolTip = step + file
             positionLabel.stringValue = viewModel.queuePositionText ?? ""
             positionLabel.isHidden = viewModel.queuePositionText == nil
-            statusIcon.isHidden = true
 
             progressRow.isHidden = false
             if let fraction = viewModel.fractionCompleted {
@@ -116,18 +112,9 @@ final class ActivityStatusBar: NSView {
             progressBar.stopAnimation(nil)
             progressRow.isHidden = true
             positionLabel.isHidden = true
-            stepLabel.stringValue = viewModel.idleText
-            stepLabel.toolTip = viewModel.idleText
+            stepLabel.stringValue = String(localized: "Ready")
+            stepLabel.toolTip = nil
             stepLabel.textColor = .secondaryLabelColor
-            stepLabel.lineBreakMode = .byTruncatingTail
-            let symbol: (name: String, color: NSColor)? = switch viewModel.latestLevel {
-            case .error: ("xmark.octagon.fill", .systemRed)
-            case .warning: ("exclamationmark.triangle.fill", .systemOrange)
-            default: nil
-            }
-            statusIcon.isHidden = symbol == nil
-            statusIcon.image = symbol.flatMap { NSImage(systemSymbolName: $0.name, accessibilityDescription: viewModel.latestLevel == .error ? String(localized: "Error") : String(localized: "Warning")) }
-            statusIcon.contentTintColor = symbol?.color
         }
     }
 }

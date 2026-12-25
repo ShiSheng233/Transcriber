@@ -41,8 +41,8 @@ final class GeneralSettingsViewController: SettingsPaneViewController {
         return SettingsForm.page([
             SettingsForm.section(String(localized: "Performance"), rows: [
                 SettingsForm.row(String(localized: "Engine"), control: backendPopUp),
-                SettingsForm.row(String(localized: "Chunks at once"), description: String(localized: "4 is fastest on most Macs"), control: concurrencyControl),
-            ], footer: String(localized: "Whisper models use the selected engine. Qwen3-ASR and Cohere Transcribe 2 always use MLX.")),
+                SettingsForm.row(String(localized: "Chunks at once"), control: concurrencyControl),
+            ], footer: String(localized: "Qwen3-ASR and Cohere Transcribe 2 always use MLX.")),
         ])
     }
 

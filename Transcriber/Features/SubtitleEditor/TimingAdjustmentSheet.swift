@@ -27,7 +27,7 @@ final class TimingAdjustmentSheet: EditorSheet {
     private lazy var snapBox = checkbox(String(localized: "Snap to speech"))
     private lazy var snapStartField = numberField()
     private lazy var snapEndField = numberField()
-    private let snapNote = NSTextField(labelWithString: String(localized: "Turn on Timing Mode to analyze the audio first."))
+    private let snapNote = NSTextField(labelWithString: String(localized: "Turn on Timing Mode to analyze audio."))
     private lazy var continuousBox = checkbox(String(localized: "Close gaps shorter than"))
     private lazy var continuousField = numberField()
     private lazy var keyframeBox = checkbox(String(localized: "Snap to keyframes within"))

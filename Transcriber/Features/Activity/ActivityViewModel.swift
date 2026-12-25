@@ -101,15 +101,6 @@ final class ActivityViewModel {
         tasks.forEach { $0.cancel() }
     }
 
-    /// The status bar's first line when idle: the outcome of the last main step.
-    var idleText: String {
-        entries.last { $0.level != .detail }?.message ?? String(localized: "Ready")
-    }
-
-    var latestLevel: LogEntry.Level? {
-        entries.last { $0.level != .detail }?.level
-    }
-
     var visibleEntries: [LogEntry] {
         entries.filter { entry in
             scope.includes(entry.level) && (searchText.isEmpty || entry.message.localizedStandardContains(searchText)
