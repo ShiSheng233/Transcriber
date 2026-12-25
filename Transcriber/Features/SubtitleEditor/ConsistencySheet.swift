@@ -40,7 +40,7 @@ final class ConsistencySheet: EditorSheet {
             listHeight,
         ])
         let explanation = NSTextField(wrappingLabelWithString: String(localized:
-            "Names and terms written in more than one way: differing in width, case, hiragana or katakana, small kana, long vowel marks or middle dots. Glossary terms keep the glossary's spelling. Choose the spelling to keep and which terms to unify."
+            "Names and terms can vary by width, case, hiragana or katakana, small kana, long vowel marks, or middle dots. Glossary terms keep the glossary's spelling."
         ))
         explanation.textColor = .secondaryLabelColor
         explanation.preferredMaxLayoutWidth = Self.listWidth
@@ -85,7 +85,7 @@ final class ConsistencySheet: EditorSheet {
             replacedLabels.append(replacedLabel)
         }
         if groups.isEmpty {
-            list.addArrangedSubview(NSTextField(labelWithString: String(localized: "Every name and term is written one way.")))
+            list.addArrangedSubview(NSTextField(labelWithString: String(localized: "No spelling variants found.")))
         }
         list.layoutSubtreeIfNeeded()
         listHeight.constant = min(list.fittingSize.height, Self.listMaximumHeight)

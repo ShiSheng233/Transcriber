@@ -616,7 +616,7 @@ final class WaveformView: NSView {
             KeyboardShortcut(name: String(localized: "Move Playhead Forward 0.1 s"), keyEquivalent: String(NSEvent.SpecialKey.rightArrow.unicodeScalar)),
             KeyboardShortcut(name: String(localized: "Move Playhead Back 1 s"), keyEquivalent: String(NSEvent.SpecialKey.leftArrow.unicodeScalar), modifiers: .shift),
             KeyboardShortcut(name: String(localized: "Move Playhead Forward 1 s"), keyEquivalent: String(NSEvent.SpecialKey.rightArrow.unicodeScalar), modifiers: .shift),
-            KeyboardShortcut(name: String(localized: "Move an Edge with the Touching Line"), keyEquivalent: "", modifiers: .shift, gesture: drag),
+            KeyboardShortcut(name: String(localized: "Move Shared Edge"), keyEquivalent: "", modifiers: .shift, gesture: drag),
             KeyboardShortcut(name: String(localized: "Move an Edge Without Snapping"), keyEquivalent: "", modifiers: .option, gesture: drag),
             KeyboardShortcut(name: String(localized: "Set Draft Start"), keyEquivalent: "", gesture: String(localized: "Click")),
             KeyboardShortcut(name: String(localized: "Set Draft End"), keyEquivalent: "", gesture: String(localized: "Right-Click")),

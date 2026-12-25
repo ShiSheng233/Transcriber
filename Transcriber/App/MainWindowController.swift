@@ -210,7 +210,12 @@ final class MainWindowController: NSWindowController {
         alert.messageText = count == 1
             ? String(localized: "This File Already Has Subtitles")
             : String(localized: "\(count) Files Already Have Subtitles")
-        alert.informativeText = String(localized: "Open the existing subtitles (such as \(example?.lastPathComponent ?? "")) to edit or translate them. Transcribe Again keeps those files and adds a number to the new filenames if the names are already in use.")
+        let transcribeAgainNote = String(localized: "Transcribe Again keeps existing subtitles and numbers new files when names are taken.")
+        if count == 1, let example {
+            alert.informativeText = "\(example.lastPathComponent)\n\n\(transcribeAgainNote)"
+        } else {
+            alert.informativeText = transcribeAgainNote
+        }
         alert.addButton(withTitle: String(localized: "Edit Subtitles"))
         alert.addButton(withTitle: String(localized: "Translate Subtitles"))
         alert.addButton(withTitle: String(localized: "Transcribe Again"))
@@ -692,8 +697,8 @@ extension MainWindowController: SubtitleEditorCommands {
                 guard let window else { return }
                 if !isApplied {
                     let alert = NSAlert()
-                    alert.messageText = String(localized: "The lines changed meanwhile")
-                    alert.informativeText = String(localized: "The new transcription was not applied because the subtitles were edited while it ran. Try again.")
+                    alert.messageText = String(localized: "Subtitles changed during transcription.")
+                    alert.informativeText = String(localized: "The new transcription was not applied. Try again.")
                     alert.beginSheetModal(for: window) { _ in }
                 } else if let untranslated = result.untranslatedCount, untranslated > 0 {
                     let alert = NSAlert()

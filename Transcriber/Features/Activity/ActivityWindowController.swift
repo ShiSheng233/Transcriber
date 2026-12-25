@@ -172,13 +172,13 @@ final class ActivityWindowController: NSWindowController {
             emptyState.update(
                 symbolName: "list.bullet.rectangle",
                 title: String(localized: "No Activity"),
-                message: String(localized: "Each step of transcribing and translating is listed here.")
+                message: ""
             )
         } else if !viewModel.searchText.isEmpty {
             emptyState.update(
                 symbolName: "magnifyingglass",
                 title: String(localized: "No Results"),
-                message: String(localized: "Nothing here matches “\(viewModel.searchText)”.")
+                message: ""
             )
         } else {
             emptyState.update(

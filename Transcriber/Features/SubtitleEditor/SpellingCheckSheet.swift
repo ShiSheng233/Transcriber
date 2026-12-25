@@ -42,7 +42,6 @@ final class SpellingCheckSheet: NSWindowController {
         contextLabel.preferredMaxLayoutWidth = Self.width - 2 * Self.inset
         contextLabel.isSelectable = true
         contextLabel.maximumNumberOfLines = 4
-        replacementField.placeholderString = String(localized: "Replace with")
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("Suggestion"))
         column.resizingMask = .autoresizingMask
@@ -128,8 +127,8 @@ final class SpellingCheckSheet: NSWindowController {
             contextLabel.stringValue = ""
             replacementField.stringValue = ""
             statusLabel.stringValue = foundAny
-                ? String(localized: "The spelling check is complete.")
-                : String(localized: "No misspelled words were found.")
+                ? String(localized: "Spelling check complete")
+                : String(localized: "No misspellings found")
         }
         suggestionTable.reloadData()
         for control in [replaceButton, replaceAllButton, ignoreButton, ignoreAllButton, learnButton] {
