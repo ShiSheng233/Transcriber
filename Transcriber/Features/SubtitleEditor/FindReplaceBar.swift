@@ -164,9 +164,10 @@ final class FindReplaceBar: NSView {
     }
 
     @objc private func replaceMatch(_ sender: Any?) {
+        let previousLine = activeMatch?.lineIndex
         guard editor.replaceMatch(query, with: replaceField.stringValue, options: options) else { return }
         refresh()
-        if let match = activeMatch { onFound(match.lineIndex) }
+        if let match = activeMatch, match.lineIndex != previousLine { onFound(match.lineIndex) }
     }
 
     @objc private func replaceAll(_ sender: Any?) {
