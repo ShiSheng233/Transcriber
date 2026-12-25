@@ -94,6 +94,7 @@ let package = Package(
             dependencies: [
                 "TranscriberCore",
                 "AudioFeatures",
+                "AudioOverview",
                 "JobQueue",
                 "LLMTranslation",
                 "MediaDecoding",
@@ -116,7 +117,7 @@ let package = Package(
         ),
         .testTarget(
             name: "AudioOverviewTests",
-            dependencies: ["AudioOverview", "TranscriberCore"]
+            dependencies: ["AudioOverview", "MediaDecoding", "TranscriberCore"]
         ),
         .testTarget(
             name: "AudioFeaturesTests",

@@ -11,8 +11,10 @@ public enum SubtitleRenderer {
     /// - Parameter originals: one per segment, written under it; `nil`
     ///   entries, and originals equal to their line, add nothing.
     /// - Parameter existingVTT: the WebVTT document whose metadata should be retained on save.
-    public static func render(_ segments: [TimedText], as format: SubtitleFormat, originals: [String?] = [],
-                              preserving existingVTT: String? = nil) -> String {
+    public static func render(
+        _ segments: [TimedText], as format: SubtitleFormat, originals: [String?] = [],
+        preserving existingVTT: String? = nil, spatialASS: Bool = false
+    ) -> String {
         let originals = segments.indices.map { index -> String? in
             guard originals.indices.contains(index), let original = originals[index],
                   !original.isEmpty, original != segments[index].text else {
@@ -24,7 +26,7 @@ public enum SubtitleRenderer {
         case .srt: srt(segments, originals)
         case .vtt: vtt(segments, originals, preserving: existingVTT)
         case .lrc: lrc(segments, originals)
-        case .ass: ASSDocument(segments: segments, originals: originals).text
+        case .ass: ASSDocument(segments: segments, originals: originals, spatial: spatialASS).text
         case .txt: segments.indices.map { "\(stacked(segments[$0].text, under: originals[$0]))\n" }.joined()
         }
     }
