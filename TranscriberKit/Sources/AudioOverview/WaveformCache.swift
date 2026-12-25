@@ -12,8 +12,8 @@ public struct WaveformCache: Sendable {
     private static let fileExtension = "waveform"
     /// Every kind of file the cache writes, for expiry.
     private static let fileExtensions: Set<String> = [fileExtension, spectrogramFileExtension]
-    /// Bumped when the file layout changes; older files are ignored.
-    private static let formatVersion: UInt32 = 1
+    /// Bumped when the file layout or the decoded timeline changes; older files are ignored.
+    private static let formatVersion: UInt32 = 2
 
     private let directory: URL
 

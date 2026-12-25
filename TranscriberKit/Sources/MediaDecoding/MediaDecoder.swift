@@ -10,8 +10,9 @@ import TranscriberCore
 /// flushed at the end.
 public struct MediaDecoder: Sendable {
     public enum TimestampHandling: Sendable {
-        /// Fill holes with silence and drop overlaps, so the audio keeps the
-        /// file's timeline. Identical to `joinFrames` for files without holes.
+        /// Fill holes, and any delay before the audio starts, with silence and
+        /// drop overlaps, so the audio keeps the file's timeline. Identical to
+        /// `joinFrames` for files whose audio starts with the file and has no holes.
         case followTimestamps
         /// The original pipeline: frames end to end, whatever their timestamps.
         case joinFrames
@@ -130,7 +131,8 @@ public struct MediaDecoder: Sendable {
             return false
         }
         guard origin != AudioResampler.noTimestamp else { throw RangeSeekError.unreliableTimestamps }
-        let prerollStart = Int64(range.lowerBound - Self.seekPreroll.samples)
+        let leadingSamples = input.leadingSampleCount(firstFrameAt: origin)
+        let prerollStart = Int64(range.lowerBound - Self.seekPreroll.samples - leadingSamples)
         let distance = av_rescale_q(prerollStart, Self.sampleTimeBase, input.timeBase)
         let (target, overflow) = origin.addingReportingOverflow(distance)
         guard !overflow, distance >= 0,
@@ -138,21 +140,28 @@ public struct MediaDecoder: Sendable {
             throw RangeSeekError.unreliableTimestamps
         }
         avcodec_flush_buffers(input.codecContext)
-        return try decodeRange(input, range: range, seekOrigin: origin)
+        return try decodeRange(input, range: range, seek: SeekOrigin(timestamp: origin, leadingSamples: leadingSamples))
     }
 
-    private func decodeRange(_ input: MediaInput, range: Range<Int>, seekOrigin: Int64? = nil) throws -> [Float] {
+    /// The first decoded frame's timestamp and where it sits on the file's timeline.
+    private struct SeekOrigin {
+        let timestamp: Int64
+        let leadingSamples: Int
+    }
+
+    private func decodeRange(_ input: MediaInput, range: Range<Int>, seek: SeekOrigin? = nil) throws -> [Float] {
         let resampler = AudioResampler(followsTimestamps: timestampHandling == .followTimestamps)
-        var output = Output(resampler: resampler, timeBase: input.timeBase)
+        // After a seek, positions already include the leading silence.
+        var output = Output(resampler: resampler, timeBase: input.timeBase, padding: seek == nil ? padding(for: input) : nil)
         var firstFrame = true
         try readFrames(from: input) { frame in
-            if let seekOrigin {
+            if let seek {
                 let timestamp = frame.pointee.best_effort_timestamp
-                let (relative, overflow) = timestamp.subtractingReportingOverflow(seekOrigin)
+                let (relative, overflow) = timestamp.subtractingReportingOverflow(seek.timestamp)
                 guard timestamp != AudioResampler.noTimestamp, !overflow, relative >= 0 else {
                     throw RangeSeekError.unreliableTimestamps
                 }
-                let position = Int(av_rescale_q(relative, input.timeBase, Self.sampleTimeBase))
+                let position = seek.leadingSamples + Int(av_rescale_q(relative, input.timeBase, Self.sampleTimeBase))
                 if firstFrame {
                     guard position >= 0, position <= range.lowerBound - Self.minimumSeekPreroll.samples else {
                         throw RangeSeekError.unreliableTimestamps
@@ -189,7 +198,7 @@ public struct MediaDecoder: Sendable {
         _ input: MediaInput, deliveringEvery chunkSize: Int?, prefetchBudget: AudioTime? = nil, consume: ([Float]) throws -> Void
     ) throws -> Output {
         let resampler = AudioResampler(followsTimestamps: timestampHandling == .followTimestamps, maximumSamples: prefetchBudget?.samples)
-        var output = Output(resampler: resampler, timeBase: input.timeBase)
+        var output = Output(resampler: resampler, timeBase: input.timeBase, padding: padding(for: input))
         try readFrames(from: input) { frame in
             try output.append(frame)
             if let chunkSize, output.samples.count >= chunkSize {
@@ -202,6 +211,12 @@ public struct MediaDecoder: Sendable {
             try consume(output.takeSamples())
         }
         return output
+    }
+
+    /// The input whose leading silence the output gets; none when joining
+    /// frames, which starts at the first one like the original.
+    private func padding(for input: MediaInput) -> MediaInput? {
+        timestampHandling == .followTimestamps ? input : nil
     }
 
     /// Visits decoded audio frames until EOF (including delayed frames) or
@@ -245,6 +260,8 @@ public struct MediaDecoder: Sendable {
         var deliveredSampleCount = 0
         var timestampJumps: [AudioTimestampJump] = []
         var timestampTracker = AudioTimestampTracker()
+        /// Set until the leading silence has been added before the first frame.
+        var padding: MediaInput?
 
         mutating func takeSamples() -> [Float] {
             deliveredSampleCount += samples.count
@@ -265,6 +282,10 @@ public struct MediaDecoder: Sendable {
 
         mutating func append(_ frame: UnsafeMutablePointer<AVFrame>, recordsJumps: Bool = true) throws {
             let timestamp = frame.pointee.best_effort_timestamp
+            if let padding {
+                self.padding = nil
+                try appendSilence(padding.leadingSampleCount(firstFrameAt: timestamp))
+            }
             if recordsJumps, timestamp != AudioResampler.noTimestamp, frame.pointee.sample_rate > 0 {
                 let startSeconds = Double(timestamp) * av_q2d(timeBase)
                 let durationSeconds = Double(frame.pointee.nb_samples) / Double(frame.pointee.sample_rate)
@@ -281,6 +302,13 @@ public struct MediaDecoder: Sendable {
                 }
             }
             try resampler.resample(frame, timeBase: timeBase, into: &samples)
+        }
+
+        private mutating func appendSilence(_ count: Int) throws {
+            if let limit = resampler.maximumSamples, count > limit - samples.count {
+                throw AudioResampler.SampleLimitExceeded.exceeded
+            }
+            samples.append(contentsOf: repeatElement(0, count: count))
         }
     }
 
@@ -322,6 +350,7 @@ private final class MediaInput {
     let audioStreamIndex: Int32
     /// The unit of the stream's packet and frame timestamps.
     let timeBase: AVRational
+    private let streamStart: Int64
     private let streamDuration: Int64
 
     init(url: URL) throws(MediaDecodingError) {
@@ -359,7 +388,29 @@ private final class MediaInput {
         self.formatContext = formatContext
         self.audioStreamIndex = audioStream.pointee.index
         self.timeBase = audioStream.pointee.time_base
+        self.streamStart = audioStream.pointee.start_time
         self.streamDuration = audioStream.pointee.duration
+    }
+
+    /// The samples of silence between the file's start, where players put
+    /// time zero, and the audio. The stream's start is used rather than the
+    /// first frame's timestamp, which codec delay can push later (WMA by
+    /// 92 ms), unless that frame is late enough to be a hole.
+    func leadingSampleCount(firstFrameAt timestamp: Int64) -> Int {
+        let noTimestamp = AudioResampler.noTimestamp
+        let fileStart = formatContext.pointee.start_time
+        guard fileStart != noTimestamp else { return 0 }
+        let containerTimeBase = AVRational(num: 1, den: AV_TIME_BASE)
+        let frameStart = timestamp == noTimestamp ? nil : av_rescale_q(timestamp, timeBase, containerTimeBase)
+        var audioStart = streamStart == noTimestamp ? nil : av_rescale_q(streamStart, timeBase, containerTimeBase)
+        if let frameStart {
+            let hole = Int64(AudioTimestampTracker.minimumJumpSeconds * Double(AV_TIME_BASE))
+            if audioStart.map({ frameStart - $0 > hole }) ?? true {
+                audioStart = frameStart
+            }
+        }
+        guard let audioStart, audioStart > fileStart else { return 0 }
+        return Int(av_rescale_q(audioStart - fileStart, containerTimeBase, AVRational(num: 1, den: Int32(AudioTime.sampleRate))))
     }
 
     var durationSeconds: Double? {
