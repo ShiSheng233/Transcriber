@@ -133,13 +133,15 @@ public struct TranscriptionPipeline: Sendable {
     package init(
         vadModel: WhisperVADModel?,
         settings: Settings,
-        recognizeGroup: @escaping @Sendable ([Float]) async throws -> GroupTranscript
+        recognizeGroup: @escaping @Sendable ([Float], Bool) async throws -> GroupTranscript?
     ) {
         self.settings = settings
         self.voiceActivityDetector = vadModel.map { VoiceActivityDetector(model: $0, settings: settings.vad) }
-        recognizer = .groups(GroupTranscriber(recognize: { signal, _, _ in
-            let transcript = try await recognizeGroup(signal)
-            return transcript.text.isEmpty ? nil : transcript
+        recognizer = .groups(GroupTranscriber(recognize: { signal, _, dropsRepetitionLoops in
+            guard let transcript = try await recognizeGroup(signal, dropsRepetitionLoops), !transcript.text.isEmpty else {
+                return nil
+            }
+            return transcript
         }, settings: settings.segmentation))
     }
 
