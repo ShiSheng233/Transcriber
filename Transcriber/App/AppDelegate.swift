@@ -152,7 +152,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.messageText = count == 1
             ? String(localized: "Save the edited subtitles before quitting?")
             : String(localized: "Save edited subtitles of \(count) files before quitting?")
-        alert.informativeText = String(localized: "Your edits are lost if you don't save them.")
         alert.addButton(withTitle: String(localized: "Save All"))
         alert.addButton(withTitle: String(localized: "Don't Save"))
         alert.addButton(withTitle: String(localized: "Cancel"))

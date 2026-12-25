@@ -110,7 +110,7 @@ final class JobDetailViewModelTests {
         #expect(detail.videoFrames.availability != .notRead)
         detail.togglePlayer()
         #expect(detail.videoFrames.availability == .notRead)
-        #expect(detail.videoFramesUnavailableReason == "Show the video or turn on Timing Mode to read its keyframes.")
+        #expect(detail.videoFramesUnavailableReason == "Show video or turn on Timing Mode to load keyframes.")
         detail.toggleTimingMode()
         #expect(detail.videoFrames.availability != .notRead)
     }

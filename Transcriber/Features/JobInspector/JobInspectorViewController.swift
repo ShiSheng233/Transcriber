@@ -146,11 +146,13 @@ final class JobInspectorViewController: NSViewController {
         let editorRequest: String? = if queue.retranscribingJobIDs.contains(job.id) {
             String(localized: "Transcribing lines again…")
         } else if queue.retranslatingJobIDs.contains(job.id) {
-            String(localized: "Asking the language model…")
+            String(localized: "Updating with LLM…")
         } else {
             nil
         }
         // The banner over the subtitles gives the reason.
+        statusLabel.isHidden = false
+        statusIcon.isHidden = false
         statusLabel.stringValue = if let editorRequest {
             editorRequest
         } else if row.outcome == .failed {
@@ -198,11 +200,9 @@ final class JobInspectorViewController: NSViewController {
         let waiting = jobs.count { $0.status == .queued }
         let finished = jobs.count { $0.status == .completed }
         let failed = queue.rows.count { $0.outcome == .failed }
-        statusLabel.stringValue = if jobs.isEmpty {
-            String(localized: "No files yet")
-        } else {
-            queue.isRunning ? String(localized: "Processing files…") : String(localized: "Nothing is running")
-        }
+        statusLabel.isHidden = jobs.isEmpty
+        statusIcon.isHidden = jobs.isEmpty
+        statusLabel.stringValue = queue.isRunning ? String(localized: "Processing files…") : String(localized: "Nothing is running")
         showStatusIcon(queue.isRunning ? "ellipsis.circle" : "clock", .secondaryLabelColor)
         showProgress(.none)
         if queue.isRunning {

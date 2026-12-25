@@ -84,16 +84,10 @@ final class JobQueueViewModel {
         selectedJob?.sourceURL.lastPathComponent ?? "Transcriber"
     }
 
-    /// "ChickenRice v0.2 · 412 subtitles", or how many files are queued.
+    /// The number of files when no job is selected.
     var windowSubtitle: String {
-        if let job = selectedJob {
-            if job.kind == .subtitleEditing {
-                return String(localized: "\(job.segments.count) subtitles")
-            }
-            let task = Self.taskName(for: job)
-            return job.segments.isEmpty ? task : String(localized: "\(task) · \(job.segments.count) subtitles")
-        }
-        return jobs.isEmpty ? "" : String(localized: "\(jobs.count) files")
+        guard selectedJob == nil, !jobs.isEmpty else { return "" }
+        return String(localized: "\(jobs.count) files")
     }
 
     private(set) var isRunning = false

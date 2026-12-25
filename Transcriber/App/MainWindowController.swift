@@ -30,6 +30,7 @@ final class MainWindowController: NSWindowController {
     }
     private let openSettings: () -> Void
     private var binder: ObservationBinder?
+    private var inspectorVisibilityObservation: NSKeyValueObservation?
     private lazy var modelPopUp: NSPopUpButton = {
         let popUp = NSPopUpButton()
         popUp.target = self
@@ -94,6 +95,12 @@ final class MainWindowController: NSWindowController {
         window.toolbar = makeToolbar()
         window.toolbarStyle = .unified
         binder = ObservationBinder { [weak self] in self?.render() }
+        inspectorVisibilityObservation = inspector.observe(\.isCollapsed) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                renderIssue(of: queueViewModel.selectedJob)
+            }
+        }
     }
 
     @available(*, unavailable)
@@ -131,7 +138,11 @@ final class MainWindowController: NSWindowController {
             return
         }
         if case .failed(let message) = job.status {
-            if !job.pendingOutputURLs.isEmpty {
+            let inspectorIsVisible = (window?.contentViewController as? NSSplitViewController)?
+                .splitViewItems.last?.isCollapsed == false
+            if inspectorIsVisible {
+                banner.show(message, severity: .failure)
+            } else if !job.pendingOutputURLs.isEmpty {
                 // The subtitles are made; only writing them did not work.
                 banner.show(message, severity: .failure, actionTitle: String(localized: "Save Again")) { [weak self] in
                     self?.saveSubtitles(nil)
@@ -201,7 +212,9 @@ final class MainWindowController: NSWindowController {
         alert.messageText = count == 1
             ? String(localized: "This File Already Has Subtitles")
             : String(localized: "\(count) Files Already Have Subtitles")
-        alert.informativeText = String(localized: "Open the existing subtitles (such as \(example?.lastPathComponent ?? "")) to edit or translate them, or transcribe the audio again?")
+        if count == 1, let example {
+            alert.informativeText = example.lastPathComponent
+        }
         alert.addButton(withTitle: String(localized: "Edit Subtitles"))
         alert.addButton(withTitle: String(localized: "Translate Subtitles"))
         alert.addButton(withTitle: String(localized: "Transcribe Again"))
@@ -631,8 +644,8 @@ extension MainWindowController: SubtitleEditorCommands {
                 guard let window else { return }
                 if !isApplied {
                     let alert = NSAlert()
-                    alert.messageText = String(localized: "The lines changed meanwhile")
-                    alert.informativeText = String(localized: "The new transcription was not applied because the subtitles were edited while it ran. Try again.")
+                    alert.messageText = String(localized: "Subtitles changed during transcription.")
+                    alert.informativeText = String(localized: "The new transcription was not applied. Try again.")
                     alert.beginSheetModal(for: window) { _ in }
                 } else if let untranslated = result.untranslatedCount, untranslated > 0 {
                     let alert = NSAlert()

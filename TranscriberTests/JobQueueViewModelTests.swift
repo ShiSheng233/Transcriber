@@ -52,6 +52,17 @@ final class JobQueueViewModelTests {
         #expect(viewModel.jobs.map(\.sourceURL) == [subtitle])
     }
 
+    @Test func windowSubtitleOnlySummarizesAnUnselectedQueue() async throws {
+        #expect(viewModel.windowSubtitle.isEmpty)
+        let first = try makeFile("a.srt")
+        let second = try makeFile("b.srt")
+        viewModel.addFiles([first, second])
+        try await waitUntil { self.viewModel.selectedJob != nil && self.viewModel.jobs.count == 2 }
+        #expect(viewModel.windowSubtitle.isEmpty)
+        viewModel.select(jobID: nil)
+        #expect(viewModel.windowSubtitle == "2 files")
+    }
+
     @Test func anotherOpenEventCannotReplaceThePromptAlreadyOnScreen() async throws {
         let first = try makeFile("a.srt")
         let second = try makeFile("b.srt")

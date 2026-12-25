@@ -48,7 +48,6 @@ final class LLMSettingsViewController: SettingsPaneViewController {
         modelBox.target = self
         modelBox.action = #selector(modelChanged(_:))
         modelBox.delegate = self
-        modelBox.placeholderString = String(localized: "Model id")
         let refreshButton = NSButton(
             image: NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: String(localized: "Refresh")) ?? NSImage(),
             target: self, action: #selector(refreshModels(_:))
@@ -82,11 +81,11 @@ final class LLMSettingsViewController: SettingsPaneViewController {
         return SettingsForm.page([
             SettingsForm.section(String(localized: "Language Model"), rows: [
                 SettingsForm.row(String(localized: "Improve subtitles"), description: String(localized: "Polish Chinese or translate Japanese"), control: enabledSwitch),
-            ], footer: String(localized: "Runs after transcription. Timing never changes.")),
+            ], footer: String(localized: "Runs after transcription without changing subtitle timing.")),
             SettingsForm.section(String(localized: "Correction"), rows: [
-                SettingsForm.row(String(localized: "Fix recognition mistakes"), description: String(localized: "Correct the Japanese while translating it"), control: proofreadSwitch),
+                SettingsForm.row(String(localized: "Fix recognition mistakes"), description: String(localized: "Correct the Japanese during translation"), control: proofreadSwitch),
                 SettingsForm.row(String(localized: "Remove invented lines"), description: String(localized: "Outros, credits and loops that were never said"), control: removesHallucinationsSwitch),
-            ], footer: String(localized: "Corrections come in the same request as the translation and replace the recognized Japanese. Lines the speech model was unsure of are checked with extra care; removed lines are listed in the Activity window.")),
+            ], footer: String(localized: "Corrections replace the recognized Japanese. Activity lists removed lines.")),
             SettingsForm.section(String(localized: "Service"), rows: [
                 SettingsForm.row(String(localized: "Provider"), control: providerPopUp),
                 SettingsForm.row(String(localized: "Base URL"), control: SettingsForm.field(baseURLField)),
@@ -94,9 +93,9 @@ final class LLMSettingsViewController: SettingsPaneViewController {
                 SettingsForm.row(String(localized: "Model"), descriptionLabel: modelStatusLabel, control: modelControls),
             ], footer: String(localized: "Any OpenAI-compatible API. OpenRouter lists only models with structured output.")),
             SettingsForm.section(String(localized: "Translation"), rows: [
-                SettingsForm.row(String(localized: "Translate into"), description: String(localized: "When the LLM translates"), control: SettingsForm.field(languageBox)),
+                SettingsForm.row(String(localized: "Translate into"), control: SettingsForm.field(languageBox)),
                 SettingsForm.row(String(localized: "Bilingual subtitles"), description: String(localized: "The original under each translated line"), control: keepsOriginalSwitch),
-            ], footer: String(localized: "Applies to every format: a second line in SRT, VTT and TXT, a smaller grey line in ASS, a second lyric at the same time in LRC. The editor shows the translation only.")),
+            ], footer: String(localized: "Applies to all output formats. The editor shows only the translation.")),
             SettingsForm.section(String(localized: "Glossary"), rows: [
                 SettingsForm.row(control: glossaryScroll),
             ], footer: String(localized: "One per line: source = translation")),
@@ -151,15 +150,17 @@ final class LLMSettingsViewController: SettingsPaneViewController {
         if viewModel.settings.llm.isEnabled, selectedID.isEmpty, viewModel.modelListState == .loaded {
             // On, but nothing to send lines to: every translation would fail.
             modelStatusLabel.stringValue = String(localized: "Choose a model")
+            modelStatusLabel.isHidden = false
             modelStatusLabel.textColor = .systemRed
             modelStatusLabel.toolTip = nil
             return
         }
         modelStatusLabel.stringValue = switch viewModel.modelListState {
         case .notLoaded, .loading: String(localized: "Loading…")
-        case .loaded: String(localized: "\(viewModel.availableModels.count) models")
+        case .loaded: ""
         case .failed(let message): message
         }
+        modelStatusLabel.isHidden = modelStatusLabel.stringValue.isEmpty
         if case .failed(let message) = viewModel.modelListState {
             modelStatusLabel.toolTip = message
         } else {
