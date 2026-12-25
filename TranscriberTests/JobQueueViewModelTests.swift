@@ -44,19 +44,15 @@ final class JobQueueViewModelTests {
         }
     }
 
-    @Test func jobSummariesAreSeparatedByPunctuation() async throws {
-        let opened = try makeFile("a.srt")
-        viewModel.addFiles([opened])
+    @Test func rowsRepeatNothingShownElsewhere() async throws {
+        viewModel.addFiles([try makeFile("a.srt")])
         try await waitUntil { self.viewModel.selectedJob != nil }
-        #expect(viewModel.rows.first?.shortStatus.hasPrefix("Subtitles: ") == true)
+        #expect(viewModel.rows.map(\.shortStatus) == [""])
 
-        let ids = await queue.addSubtitleTranslations(
-            [(try makeFile("b.srt"), nil)], lines: [TestLines.line(0, 1_000, "a"), TestLines.line(2_000, 3_000, "b")]
-        )
+        _ = await queue.addSubtitleTranslations([(try makeFile("b.srt"), nil)])
         try await waitUntil { self.viewModel.rows.count == 2 }
-        viewModel.select(jobID: ids.first)
-        #expect(viewModel.rows.last?.shortStatus == "Translation: Waiting")
-        #expect(viewModel.windowSubtitle == "Translation, 2 subtitles")
+        #expect(viewModel.rows.last?.shortStatus == "Waiting")
+        #expect(viewModel.rows.last?.isRunning == false)
     }
 
     @Test func noModelsStillOpensSubtitleFiles() async throws {

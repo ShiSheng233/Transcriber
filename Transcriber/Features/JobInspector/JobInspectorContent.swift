@@ -11,7 +11,6 @@ struct JobInspectorContent: Equatable {
         case retry
         /// Edited, or made but never written.
         case save
-        case translate
         case showSubtitles
     }
 
@@ -23,30 +22,29 @@ struct JobInspectorContent: Equatable {
     let facts: [Fact]
     let nextStep: NextStep?
 
-    init(job: Job, isEdited: Bool, isQueueRunning: Bool, canRetry: Bool) {
-        facts = Self.facts(of: job)
+    init(job: Job, isEdited: Bool, isQueueRunning: Bool, canRetry: Bool, selectedModelID: String?) {
+        facts = Self.facts(of: job, selectedModelID: selectedModelID)
         nextStep = switch job.status {
         case .queued: isQueueRunning ? .cancel : .start
-        case .failed, .cancelled:
+        case .failed: nil  // the banner over the subtitles offers it
+        case .cancelled:
             if !job.pendingOutputURLs.isEmpty { .save } else { canRetry ? .retry : nil }
         case .completed:
             if isEdited {
                 .save
-            } else if job.kind == .subtitleEditing {
-                .translate
             } else {
-                job.outputURLs.isEmpty ? nil : .showSubtitles
+                job.kind == .subtitleEditing || job.outputURLs.isEmpty ? nil : .showSubtitles
             }
         default: .cancel
         }
     }
 
-    private static func facts(of job: Job) -> [Fact] {
+    /// The toolbar shows the selected model and the mode switch over the
+    /// subtitles shows the task, so neither is repeated here.
+    private static func facts(of job: Job, selectedModelID: String?) -> [Fact] {
         var facts: [Fact] = []
-        switch job.kind {
-        case .transcription(let model): facts.append(Fact(name: String(localized: "Model"), value: model.displayName))
-        case .subtitleTranslation: facts.append(Fact(name: String(localized: "Task"), value: String(localized: "Translation")))
-        case .subtitleEditing: facts.append(Fact(name: String(localized: "Task"), value: String(localized: "Editing")))
+        if let model = job.model, model.id != selectedModelID {
+            facts.append(Fact(name: String(localized: "Model"), value: model.displayName))
         }
         if let language = job.translationLanguage {
             facts.append(Fact(name: String(localized: "Translated into"), value: language))

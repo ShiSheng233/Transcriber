@@ -161,7 +161,7 @@ final class ActivityWindowController: NSWindowController {
         }
         let detail = [viewModel.queuePositionText, viewModel.progressDetailText].compactMap { $0 }.joined(separator: ", ")
         progressView.show(
-            step: viewModel.stepText ?? "", file: viewModel.runningFileName ?? "", detail: detail, fraction: viewModel.fractionCompleted
+            step: viewModel.stepText ?? "", detail: detail, fraction: viewModel.fractionCompleted
         )
     }
 

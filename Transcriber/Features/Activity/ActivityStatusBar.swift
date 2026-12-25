@@ -1,7 +1,7 @@
 import AppKit
 import TranscriberCore
 
-/// The bottom of the sidebar. While working: the step and file on the first
+/// The bottom of the sidebar. While working: the step on the first
 /// line, a progress bar with "153/309, about 4 min left" on the second.
 /// When idle: the last outcome. The button opens the full log.
 final class ActivityStatusBar: NSView {
@@ -36,7 +36,7 @@ final class ActivityStatusBar: NSView {
 
         statusIcon.symbolConfiguration = .init(pointSize: 11, weight: .regular)
         stepLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
-        stepLabel.lineBreakMode = .byTruncatingMiddle
+        stepLabel.lineBreakMode = .byTruncatingTail
         stepLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         positionLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
         positionLabel.textColor = .tertiaryLabelColor
@@ -92,12 +92,9 @@ final class ActivityStatusBar: NSView {
     private func render() {
         heightConstraint.constant = viewModel.isBusy ? Self.busyHeight : Self.idleHeight
         if viewModel.isBusy {
-            let step = viewModel.stepText ?? ""
-            let file = viewModel.runningFileName.map { ": \($0)" } ?? ""
-            stepLabel.stringValue = step + file
+            stepLabel.stringValue = viewModel.stepText ?? ""
             stepLabel.textColor = .labelColor
-            stepLabel.lineBreakMode = .byTruncatingMiddle  // keep the file name's end
-            stepLabel.toolTip = step + file
+            stepLabel.toolTip = nil
             positionLabel.stringValue = viewModel.queuePositionText ?? ""
             positionLabel.isHidden = viewModel.queuePositionText == nil
             statusIcon.isHidden = true
@@ -119,7 +116,6 @@ final class ActivityStatusBar: NSView {
             stepLabel.stringValue = viewModel.idleText
             stepLabel.toolTip = viewModel.idleText
             stepLabel.textColor = .secondaryLabelColor
-            stepLabel.lineBreakMode = .byTruncatingTail
             let symbol: (name: String, color: NSColor)? = switch viewModel.latestLevel {
             case .error: ("xmark.octagon.fill", .systemRed)
             case .warning: ("exclamationmark.triangle.fill", .systemOrange)

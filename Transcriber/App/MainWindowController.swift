@@ -30,6 +30,7 @@ final class MainWindowController: NSWindowController {
     }
     private let openSettings: () -> Void
     private var binder: ObservationBinder?
+    private var sidebarObservation: NSKeyValueObservation?
     private lazy var modelPopUp: NSPopUpButton = {
         let popUp = NSPopUpButton()
         popUp.target = self
@@ -82,6 +83,13 @@ final class MainWindowController: NSWindowController {
         window.placeWithAutosavedFrame(named: "MainWindow")
         super.init(window: window)
         window.delegate = self
+        // The sidebar names the selected file; the title does only while it is closed.
+        sidebarObservation = sidebar.observe(\.isCollapsed, options: [.initial, .new]) { [weak window] _, change in
+            let isCollapsed = change.newValue == true
+            MainActor.assumeIsolated {
+                window?.titleVisibility = isCollapsed ? .visible : .hidden
+            }
+        }
 
         detailViewModel.onSwitchMode = { [weak self] jobID, mode, lines in
             self?.switchMode(of: jobID, to: mode, lines: lines)
@@ -107,7 +115,6 @@ final class MainWindowController: NSWindowController {
         detailViewController.setQueueIsEmpty(queueViewModel.jobs.isEmpty)
         renderIssue(of: job)
         window?.title = queueViewModel.windowTitle
-        window?.subtitle = queueViewModel.windowSubtitle
         window?.isDocumentEdited = !queueViewModel.unsavedJobIDs.isEmpty
         _ = (detailViewModel.showsPlayer, detailViewModel.showsEditingTools, detailViewModel.isTimingModeOn)  // re-validate the toggles when they change
         window?.toolbar?.validateVisibleItems()

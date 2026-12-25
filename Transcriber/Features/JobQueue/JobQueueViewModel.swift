@@ -20,10 +20,10 @@ final class JobQueueViewModel {
         let modelName: String
         /// Full status, for the tooltip.
         let statusText: String
-        /// Fits the sidebar: "whisper-ja-1.5B: 49%".
+        /// Only what nothing else on screen says; often empty.
         let shortStatus: String
         let outcome: Outcome
-        let fractionCompleted: Double?
+        let isRunning: Bool
         let canCancel: Bool
         let sourceURL: URL
         let outputURLs: [URL]
@@ -82,18 +82,6 @@ final class JobQueueViewModel {
     /// The selected file's name, or the app name.
     var windowTitle: String {
         selectedJob?.sourceURL.lastPathComponent ?? "Transcriber"
-    }
-
-    /// "ChickenRice v0.2, 412 subtitles", or how many files are queued.
-    var windowSubtitle: String {
-        if let job = selectedJob {
-            if job.kind == .subtitleEditing {
-                return String(localized: "\(job.segments.count) subtitles")
-            }
-            let task = Self.taskName(for: job)
-            return job.segments.isEmpty ? task : String(localized: "\(task), \(job.segments.count) subtitles")
-        }
-        return jobs.isEmpty ? "" : String(localized: "\(jobs.count) files")
     }
 
     private(set) var isRunning = false
@@ -566,7 +554,9 @@ final class JobQueueViewModel {
         if !unsavedJobIDs.isEmpty { unsavedJobIDs.formIntersection(incoming.map(\.id)) }
         isRunning = state.isRunning
         jobs = incoming
-        rows = jobs.map(Self.row(for:))
+        // The status bar reports this one's progress.
+        let reported = isRunning ? jobs.first { $0.kind != .subtitleEditing && Self.isInProgress($0) }?.id : nil
+        rows = jobs.map { Self.row(for: $0, isReported: $0.id == reported) }
         if let selectedJobID, !jobs.contains(where: { $0.id == selectedJobID }) {
             self.selectedJobID = nil
         }
@@ -575,15 +565,15 @@ final class JobQueueViewModel {
         }
     }
 
-    private static func row(for job: Job) -> Row {
+    private static func row(for job: Job, isReported: Bool) -> Row {
         Row(
             id: job.id,
             fileName: job.sourceURL.lastPathComponent,
             modelName: taskName(for: job),
             statusText: statusText(for: job),
-            shortStatus: "\(taskName(for: job)): \(shortStatus(for: job))",
+            shortStatus: isReported ? "" : shortStatus(for: job),
             outcome: outcome(of: job),
-            fractionCompleted: job.status.fractionCompleted,
+            isRunning: isInProgress(job),
             canCancel: !job.status.isFinished,
             sourceURL: job.sourceURL,
             outputURLs: job.outputURLs
@@ -608,11 +598,13 @@ final class JobQueueViewModel {
         case .detectingSpeech: String(localized: "Finding speech")
         case .transcribing, .refining, .exporting:
             (job.status.fractionCompleted ?? 0).formatted(.percent.precision(.fractionLength(0)))
-        case .completed where job.kind == .subtitleEditing: String(localized: "\(job.segments.count) lines")
-        case .completed: job.warning == nil ? String(localized: "Done") : String(localized: "Done with warning")
-        case .failed: String(localized: "Failed")
+        case .completed, .failed: ""  // the row's icon says it
         case .cancelled: String(localized: "Cancelled")
         }
+    }
+
+    private static func isInProgress(_ job: Job) -> Bool {
+        !job.status.isFinished && job.status != .queued
     }
 
     private static func outcome(of job: Job) -> Row.Outcome {
