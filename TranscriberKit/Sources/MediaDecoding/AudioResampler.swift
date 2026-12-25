@@ -16,11 +16,18 @@ final class AudioResampler {
     private static let int16ToFloatScale: Float = 1 / 32_768
     /// `aresample`'s `async=1`: fill and trim only, never stretch.
     private static let fillAndTrimOnly = 1.0
+    private static let maximumGapSeconds: Int64 = 30
+    private static let maximumTotalGapSamples: Int64 = 5 * 60 * Int64(outputSampleRate)
+    private static let gapInputByteBudget: Int64 = 16 * 1_024 * 1_024
+    private static let maximumInternalSampleBytes = Int64(MemoryLayout<Double>.stride)
 
     private let followsTimestamps: Bool
-    let maximumSamples: Int?
+    private let maximumSamples: Int?
     private var context: OpaquePointer?
     private var inputFormat: InputFormat?
+    private var lastOutputTimestamp: Int64?
+    private var pendingTrimUpperBound: Int64 = 0
+    private var totalGapSamples: Int64 = 0
     private var resampledInt16: [Int16] = []
     private var resampledFloat: [Float] = []
 
@@ -46,20 +53,61 @@ final class AudioResampler {
             try flush(into: &output)
             try configure(for: frame)
             inputFormat = format
+            lastOutputTimestamp = nil
+            pendingTrimUpperBound = 0
         }
         let timestamp = frame.pointee.best_effort_timestamp
         if followsTimestamps, timestamp != Self.noTimestamp {
-            // aresample's conversion: swr counts time in 1 / (input rate × output rate) s.
-            let resamplerTimestamp = av_rescale(
-                timestamp,
-                Int64(timeBase.num) * Int64(Self.outputSampleRate) * Int64(frame.pointee.sample_rate),
-                Int64(timeBase.den)
-            )
-            // Injects silence or drops samples when the jump is large enough.
-            _ = swr_next_pts(context, resamplerTimestamp)
+            try followTimestamp(timestamp, timeBase: timeBase, format: format, outputCount: output.count)
         }
         let input = UnsafeRawPointer(frame.pointee.extended_data)?.assumingMemoryBound(to: UnsafePointer<UInt8>?.self)
         try convert(input: input, inputSampleCount: frame.pointee.nb_samples, into: &output)
+    }
+
+    private func followTimestamp(
+        _ timestamp: Int64, timeBase: AVRational, format: InputFormat, outputCount: Int
+    ) throws {
+        let inputRate = Int64(format.sampleRate)
+        let outputRate = Int64(Self.outputSampleRate)
+        let clockRate = inputRate * outputRate
+        let (numerator, overflow) = clockRate.multipliedReportingOverflow(by: Int64(timeBase.num))
+        guard !overflow else { throw MediaDecodingError.unsafeAudioTimestamp }
+        let pts = av_rescale(timestamp, numerator, Int64(timeBase.den))
+        // Leave room for FFmpeg's signed timestamp and delay arithmetic.
+        let clockLimit = Int64.max / 4
+        guard (-clockLimit...clockLimit).contains(pts) else { throw MediaDecodingError.unsafeAudioTimestamp }
+
+        let bufferedBefore = swr_get_delay(context, clockRate)
+        let outputTimestamp = swr_next_pts(context, Self.noTimestamp)
+        if let lastOutputTimestamp {
+            // FFmpeg does not advance its output clock until pending trims are complete.
+            if outputTimestamp != lastOutputTimestamp {
+                pendingTrimUpperBound = 0
+            }
+            let delta = pts - bufferedBefore - outputTimestamp
+            let inputGapLimit = min(
+                Self.maximumGapSeconds * inputRate,
+                Self.gapInputByteBudget / (Int64(format.channelCount) * Self.maximumInternalSampleBytes)
+            )
+            // swr_next_pts adds the still-pending trim before deciding how much to inject.
+            let (maximumDelta, overflow) = delta.addingReportingOverflow(pendingTrimUpperBound * inputRate)
+            guard !overflow, maximumDelta <= inputGapLimit * outputRate,
+                  delta >= -Int64(Int32.max) * inputRate else {
+                throw MediaDecodingError.unsafeAudioTimestamp
+            }
+            let gapSamples = max(maximumDelta, 0) / inputRate
+            if let maximumSamples, gapSamples > maximumSamples - outputCount {
+                throw SampleLimitExceeded.exceeded
+            }
+            pendingTrimUpperBound = max(pendingTrimUpperBound, -delta / inputRate)
+        }
+        lastOutputTimestamp = swr_next_pts(context, pts)
+
+        let injected = swr_get_delay(context, clockRate) - bufferedBefore
+        if injected > 0 {
+            totalGapSamples += (injected + inputRate - 1) / inputRate
+            guard totalGapSamples <= Self.maximumTotalGapSamples else { throw MediaDecodingError.unsafeAudioTimestamp }
+        }
     }
 
     /// Emits the samples still buffered inside the converter.

@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import libavutil
 import Testing
 import TranscriberCore
 @testable import MediaDecoding
@@ -56,6 +57,79 @@ struct MediaDecoderTests {
         #expect(pieces.count > 1)
         #expect(pieces.flatMap { $0 } == whole.samples)
         #expect(jumps == whole.timestampJumps)  // positions count the samples already handed over
+    }
+
+    /// Generated like timestamp-gap.m4a, using a 0.128 s source and
+    /// `asetpts='if(gte(PTS,1024),PTS+496000,PTS)'`.
+    @Test func rejectsOversizedHolesInWholeChunkedAndRangeDecodes() throws {
+        let url = try Self.fixtureURL("oversized-timestamp-gap.m4a")
+        let decoder = MediaDecoder()
+        #expect(throws: MediaDecodingError.unsafeAudioTimestamp) { try decoder.decodeAudio(at: url) }
+        #expect(throws: MediaDecodingError.unsafeAudioTimestamp) {
+            try decoder.decodeAudio(at: url, chunkSize: 512) { #expect($0.count == 1_024) }
+        }
+        #expect(throws: MediaDecodingError.unsafeAudioTimestamp) {
+            try decoder.decodeAudio(at: url, in: .zero..<AudioTime(seconds: 1))
+        }
+        #expect(try decoder.prefetchAudio(at: url) == nil)
+        let joined = try MediaDecoder(timestampHandling: .joinFrames).decodeAudio(at: url)
+        #expect(joined.samples.count == 2_048)
+        #expect(joined.timestampJumps.only?.offset == AudioTime(seconds: 31))
+    }
+
+    @Test(arguments: [Int64(31 * 16_000), Int64.max])
+    func rejectsLargeAndUnrepresentableTimestampsBeforeAppendingSamples(timestamp: Int64) throws {
+        try withSilentFrame { frame in
+            let resampler = AudioResampler(followsTimestamps: true)
+            let timeBase = AVRational(num: 1, den: 16_000)
+            var samples: [Float] = []
+            frame.pointee.best_effort_timestamp = 0
+            try resampler.resample(frame, timeBase: timeBase, into: &samples)
+            #expect(samples.count == 1_024)
+            frame.pointee.best_effort_timestamp = timestamp
+            #expect(throws: MediaDecodingError.unsafeAudioTimestamp) {
+                try resampler.resample(frame, timeBase: timeBase, into: &samples)
+            }
+            #expect(samples.count == 1_024)
+        }
+    }
+
+    @Test func rejectsRepeatedGapsEvenWhenTheCallerDrainsEachChunk() throws {
+        try withSilentFrame { frame in
+            let resampler = AudioResampler(followsTimestamps: true)
+            let timeBase = AVRational(num: 1, den: 16_000)
+            let gapSamples = 30 * 16_000
+            let frameStep = Int64(gapSamples + 1_024)
+            var samples: [Float] = []
+            frame.pointee.best_effort_timestamp = 0
+            try resampler.resample(frame, timeBase: timeBase, into: &samples)
+            for index in 1...10 {
+                samples.removeAll(keepingCapacity: true)
+                frame.pointee.best_effort_timestamp = Int64(index) * frameStep
+                try resampler.resample(frame, timeBase: timeBase, into: &samples)
+                #expect(samples.count == gapSamples + 1_024)
+            }
+            samples.removeAll()
+            frame.pointee.best_effort_timestamp += frameStep
+            #expect(throws: MediaDecodingError.unsafeAudioTimestamp) {
+                try resampler.resample(frame, timeBase: timeBase, into: &samples)
+            }
+            #expect(samples.isEmpty)
+        }
+    }
+
+    private func withSilentFrame(_ body: (UnsafeMutablePointer<AVFrame>) throws -> Void) throws {
+        var allocatedFrame = av_frame_alloc()
+        defer { av_frame_free(&allocatedFrame) }
+        let frame = try #require(allocatedFrame)
+        frame.pointee.format = AV_SAMPLE_FMT_S16.rawValue
+        frame.pointee.sample_rate = 16_000
+        frame.pointee.nb_samples = 1_024
+        av_channel_layout_default(&frame.pointee.ch_layout, 1)
+        try #require(av_frame_get_buffer(frame, 0) == 0)
+        try #require(av_samples_set_silence(frame.pointee.extended_data, 0, 1_024, 1, AV_SAMPLE_FMT_S16) == 0)
+
+        try body(frame)
     }
 
     @Test func prefetchPreservesSamplesAndTimestampJumpsInMemoryAndOnDisk() async throws {
