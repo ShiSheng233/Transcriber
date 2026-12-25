@@ -8,6 +8,7 @@ import TranscriberCore
 @Observable
 final class JobDetailViewModel {
     private static let showsPlayerKey = "ShowsPlayer"
+    private static let spatialStageKey = "ShowsSpatialStage"
     private static let timingModeKey = "ShowsTimingMode"
     private static let spectrogramKey = "ShowsSpectrogram"
     private static let editingToolsKey = "ShowsEditingTools"
@@ -24,6 +25,7 @@ final class JobDetailViewModel {
     private(set) var mediaURL: URL?
     /// Off: only the subtitles; the media is not loaded at all.
     private(set) var showsPlayer: Bool
+    private(set) var isSpatialStageEnabled: Bool
     /// The waveform and its timing tools; off: nothing is decoded for it.
     private(set) var isTimingModeOn: Bool
     /// The editor's action bar; off by default, opened from the window toolbar.
@@ -37,6 +39,21 @@ final class JobDetailViewModel {
     private(set) var shownJobID: UUID?
     /// Edit or Translate for a subtitle file; nil for a transcription.
     private(set) var subtitleMode: JobQueueViewModel.SubtitleMode?
+
+    private struct CueTime: Hashable {
+        let start: AudioTime
+        let end: AudioTime
+
+        init(_ cue: TimedText) {
+            start = cue.start
+            end = cue.end
+        }
+    }
+
+    private var spatialPlacements: [CueTime: SpatialPlacement] = [:]
+    @ObservationIgnored private var spatialAnalysisURL: URL?
+    @ObservationIgnored private var spatialAnalysisTimes: [CueTime] = []
+    @ObservationIgnored private(set) var spatialAnalysisTask: Task<Void, Never>?
 
     /// Edits to the shown job, for the queue to keep.
     @ObservationIgnored var onEdit: (UUID, [TimedText]) -> Void = { _, _ in }
@@ -54,6 +71,7 @@ final class JobDetailViewModel {
         waveform = WaveformViewModel(loader: waveformLoader)
         videoFrames = VideoFramesViewModel(loader: videoFramesLoader)
         showsPlayer = userDefaults.object(forKey: Self.showsPlayerKey) == nil || userDefaults.bool(forKey: Self.showsPlayerKey)
+        isSpatialStageEnabled = userDefaults.bool(forKey: Self.spatialStageKey)
         isTimingModeOn = userDefaults.bool(forKey: Self.timingModeKey)
         showsEditingTools = userDefaults.bool(forKey: Self.editingToolsKey)
         playerVolume = userDefaults.object(forKey: Self.playerVolumeKey) == nil ? 1 : userDefaults.float(forKey: Self.playerVolumeKey)
@@ -64,10 +82,14 @@ final class JobDetailViewModel {
             userDefaults.object(forKey: Self.spellingWhileTypingKey) == nil || userDefaults.bool(forKey: Self.spellingWhileTypingKey)
         )
         editor.onChange = { [weak self] lines in
-            if let self, let jobID = shownJobID {
-                onEdit(jobID, lines)
-            }
+            guard let self else { return }
+            updateSpatialAnalysis()
+            if let jobID = shownJobID { onEdit(jobID, lines) }
         }
+    }
+
+    deinit {
+        spatialAnalysisTask?.cancel()
     }
 
     /// Remembers what the player's controls were set to.
@@ -107,7 +129,23 @@ final class JobDetailViewModel {
 
     /// The line being spoken, shown over the video.
     var currentSubtitle: String? {
-        editor.playingIndex.flatMap { editor.lines.indices.contains($0) ? editor.lines[$0].text : nil }
+        currentCue?.text
+    }
+
+    private var currentCue: TimedText? {
+        editor.playingIndex.flatMap { editor.lines.indices.contains($0) ? editor.lines[$0] : nil }
+    }
+
+    var currentSpatialPlacement: SpatialPlacement? {
+        guard isSpatialStageEnabled, let cue = currentCue else { return nil }
+        return spatialPlacements[CueTime(cue)]
+    }
+
+    var currentSpatialPan: Double? {
+        guard let placement = currentSpatialPlacement, let cue = currentCue,
+              let position = editor.playbackPosition, cue.start < cue.end else { return nil }
+        let progress = Double(position.samples - cue.start.samples) / Double(cue.end.samples - cue.start.samples)
+        return placement.interpolatedPan(atProgress: progress)
     }
 
     /// Timing mode needs something to play.
@@ -119,6 +157,43 @@ final class JobDetailViewModel {
         showsPlayer.toggle()
         userDefaults.set(showsPlayer, forKey: Self.showsPlayerKey)
         updateLoadedMedia()
+    }
+
+    func toggleSpatialStage() {
+        isSpatialStageEnabled.toggle()
+        userDefaults.set(isSpatialStageEnabled, forKey: Self.spatialStageKey)
+        updateSpatialAnalysis()
+    }
+
+    private func updateSpatialAnalysis() {
+        let url = isSpatialStageEnabled && showsVideo && !editor.lines.isEmpty ? mediaURL : nil
+        let lines = url == nil ? [] : editor.lines
+        let times = lines.map(CueTime.init)
+        guard url != spatialAnalysisURL || times != spatialAnalysisTimes else { return }
+        spatialAnalysisTask?.cancel()
+        spatialAnalysisTask = nil
+        if url != spatialAnalysisURL { spatialPlacements = [:] }
+        spatialAnalysisURL = url
+        spatialAnalysisTimes = times
+        guard let url else { return }
+
+        spatialAnalysisTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let worker = Task.detached(priority: .utility) {
+                try StereoPanAnalyzer().analyze(mediaAt: url, segments: lines)
+            }
+            let result = await withTaskCancellationHandler {
+                await worker.result
+            } onCancel: {
+                worker.cancel()
+            }
+            guard !Task.isCancelled, let self, case .success(let placed) = result else { return }
+            var placements: [CueTime: SpatialPlacement] = [:]
+            for cue in placed {
+                if let placement = cue.spatialPlacement { placements[CueTime(cue)] = placement }
+            }
+            spatialPlacements = placements
+        }
     }
 
     func toggleEditingTools() {
@@ -158,6 +233,7 @@ final class JobDetailViewModel {
         if !showsWaveform { editor.cancelTimingPreview() }
         waveform.show(showsWaveform ? mediaURL : nil)
         videoFrames.show(showsPlayerArea ? mediaURL : nil)
+        updateSpatialAnalysis()
     }
 
     /// Why keyframe snapping and frame alignment are unavailable; `nil` when
@@ -194,6 +270,7 @@ final class JobDetailViewModel {
             updateLoadedMedia()
         } else {
             editor.follow(job.segments, originalLines: job.linesBeforeLanguageModel, isEditable: isEditable)
+            updateSpatialAnalysis()
         }
         waveform.setSpeechSpans(job.speechSpans)
         let isEmpty = editor.lines.isEmpty

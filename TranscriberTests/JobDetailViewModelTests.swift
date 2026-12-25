@@ -67,6 +67,44 @@ final class JobDetailViewModelTests {
         #expect(!makeViewModel().waveform.showsSpectrogram)
     }
 
+    @Test func spatialSubtitlesAreOptInAndTheChoiceIsRemembered() {
+        let detail = makeViewModel()
+        #expect(!detail.isSpatialStageEnabled)
+        detail.toggleSpatialStage()
+        #expect(detail.isSpatialStageEnabled)
+        let relaunched = makeViewModel()
+        #expect(relaunched.isSpatialStageEnabled)
+        relaunched.toggleSpatialStage()
+        #expect(!makeViewModel().isSpatialStageEnabled)
+    }
+
+    @Test func spatialPreviewStaysCenteredWithoutAnalyzedAudio() {
+        let detail = makeViewModel()
+        detail.show(Self.editingJob(mediaURL: nil))
+        detail.toggleSpatialStage()
+        #expect(detail.currentSpatialPlacement == nil)
+        #expect(detail.currentSpatialPan == nil)
+    }
+
+    @Test func hidingThePlayerPreventsAndCancelsSpatialAnalysis() throws {
+        let detail = makeViewModel()
+        detail.togglePlayer()
+        detail.toggleSpatialStage()
+        detail.show(Self.editingJob())
+        #expect(!detail.showsVideo)
+        #expect(detail.spatialAnalysisTask == nil)
+
+        detail.togglePlayer()
+        let analysis = try #require(detail.spatialAnalysisTask)
+        #expect(!analysis.isCancelled)
+        detail.togglePlayer()
+        #expect(analysis.isCancelled)
+        #expect(detail.spatialAnalysisTask == nil)
+
+        detail.show(Self.editingJob())
+        #expect(detail.spatialAnalysisTask == nil)
+    }
+
     @Test func playerVolumeAndMuteAreRemembered() {
         makeViewModel().setPlayerVolume(0.25, isMuted: true)
         let relaunched = makeViewModel()

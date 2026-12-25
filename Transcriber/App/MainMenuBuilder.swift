@@ -96,6 +96,9 @@ enum MainMenuBuilder {
             withTitle: String(localized: "Hide Player"), action: #selector(MainWindowController.togglePlayer(_:)), keyEquivalent: "p"
         )
         player.keyEquivalentModifierMask = [.command, .option]
+        menu.addItem(
+            withTitle: String(localized: "Spatial Subtitles"), action: #selector(MainWindowController.toggleSpatialStage(_:)), keyEquivalent: ""
+        )
         let tools = menu.addItem(
             withTitle: String(localized: "Show Editing Tools"), action: #selector(MainWindowController.toggleEditingTools(_:)), keyEquivalent: "e"
         )

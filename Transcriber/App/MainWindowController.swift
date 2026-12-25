@@ -309,6 +309,10 @@ final class MainWindowController: NSWindowController {
         detailViewModel.togglePlayer()
     }
 
+    @objc func toggleSpatialStage(_ sender: Any?) {
+        detailViewModel.toggleSpatialStage()
+    }
+
     @objc func toggleEditingTools(_ sender: Any?) {
         detailViewModel.toggleEditingTools()
     }
@@ -674,7 +678,7 @@ extension MainWindowController: NSMenuItemValidation {
         case #selector(toggleEditingTools(_:)):
             menuItem.title = detailViewModel.showsEditingTools ? String(localized: "Hide Editing Tools") : String(localized: "Show Editing Tools")
         case #selector(toggleWaveform(_:)), #selector(toggleSourceColumn(_:)), #selector(toggleSpectrogram(_:)),
-             #selector(toggleSpellingWhileTyping(_:)):
+             #selector(toggleSpellingWhileTyping(_:)), #selector(toggleSpatialStage(_:)):
             menuItem.state = isCommandOn(action) ? .on : .off
         default:
             break
@@ -689,6 +693,7 @@ extension MainWindowController: NSMenuItemValidation {
         case #selector(toggleSourceColumn(_:)): editor.showsSourceColumn
         case #selector(toggleSpectrogram(_:)): detailViewModel.waveform.showsSpectrogram
         case #selector(toggleSpellingWhileTyping(_:)): editor.checksSpellingWhileTyping
+        case #selector(toggleSpatialStage(_:)): detailViewModel.isSpatialStageEnabled
         default: false
         }
     }
