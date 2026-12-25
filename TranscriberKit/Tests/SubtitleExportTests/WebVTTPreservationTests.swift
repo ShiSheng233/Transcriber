@@ -1,3 +1,4 @@
+import Foundation
 import SubtitleExport
 import Testing
 import TranscriberCore
@@ -72,14 +73,32 @@ struct WebVTTPreservationTests {
             """ + "\n\n")
     }
 
-    @Test func usesExactTimesBeforeTextAndKeepsInsertedCuesAnonymous() {
-        let segments = [cue(0, "First"), cue(1, "Changed first"), cue(4, "Second"), cue(5, "Third")]
+    @Test func matchesSurvivingCuesByTextOrTimeAndKeepsInsertedCuesAnonymous() {
+        let segments = [cue(0, "Inserted"), cue(1, "Changed first"), cue(4, "Second"), cue(5, "Third")]
         let rendered = SubtitleRenderer.render(segments, as: .vtt, preserving: source)
         #expect(SubtitleParser.parse(rendered) == segments)
-        #expect(rendered.contains("\nid:lower\nlines:2\n\n00:00:00.000 --> 00:00:01.000\nFirst\n\n1\n"))
+        #expect(rendered.contains("\nid:lower\nlines:2\n\n00:00:00.000 --> 00:00:01.000\nInserted\n\n1\n"))
         #expect(rendered.contains("\n1\n00:00:01.000 --> 00:00:02.000 position:50% region:lower\nChanged first"))
         #expect(rendered.contains("\nNOTE middle\n\nsecond\n00:00:04.000 --> 00:00:05.000\talign:end\tline:90%\nSecond"))
         #expect(rendered.hasSuffix("\n\nNOTE trailing\n\n"))
+    }
+
+    @Test func preservesCueMetadataWhenRetimingChangesTheOrder() {
+        let segments = [cue(3, "Second"), cue(4, "First"), cue(5, "Third")]
+        let rendered = SubtitleRenderer.render(segments, as: .vtt, preserving: source)
+        #expect(SubtitleParser.parse(rendered) == segments)
+        #expect(rendered.contains("\nsecond\n00:00:03.000 --> 00:00:04.000\talign:end\tline:90%\nSecond"))
+        #expect(rendered.contains("\n1\n00:00:04.000 --> 00:00:05.000 position:50% region:lower\nFirst"))
+    }
+
+    @Test func keepsTheSurvivingCuesMetadataWhenDeletingACueWithIdenticalTimes() {
+        let duplicateTimes = source.replacingOccurrences(of: "00:03.000 --> 00:04.000", with: "00:01.000 --> 00:02.000")
+        let segments = [cue(1, "Second"), cue(5, "Third")]
+        let rendered = SubtitleRenderer.render(segments, as: .vtt, preserving: duplicateTimes)
+        #expect(SubtitleParser.parse(rendered) == segments)
+        #expect(rendered.contains("\nsecond\n00:00:01.000 --> 00:00:02.000\talign:end\tline:90%\nSecond"))
+        #expect(!rendered.contains("\n1\n"))
+        #expect(!rendered.contains("position:50%"))
     }
 
     @Test func movesBlocksBeforeDeletedCuesToTheNextSurvivingCue() {

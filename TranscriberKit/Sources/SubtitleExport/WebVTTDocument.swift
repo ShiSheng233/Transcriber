@@ -52,28 +52,31 @@ struct WebVTTDocument: Sendable {
 
     func cueMatches(for segments: [TimedText], payloads: [String]) -> [Int: Int] {
         let cueIndices = cues.indices.sorted { cues[$0].segment.start < cues[$1].segment.start }
-        if segments.count == cues.count {
-            return Dictionary(uniqueKeysWithValues: zip(segments.indices, cueIndices))
+        var matches: [Int: Int] = [:]
+        var usedCues: Set<Int> = []
+
+        func match<Key: Hashable>(sourceKey: (Int) -> Key, destinationKey: (Int) -> Key) {
+            let remaining = cueIndices.reversed().filter { !usedCues.contains($0) }
+            var candidates = Dictionary(grouping: remaining, by: sourceKey)
+            for index in segments.indices where matches[index] == nil {
+                if let cueIndex = candidates[destinationKey(index)]?.popLast() {
+                    matches[index] = cueIndex
+                    usedCues.insert(cueIndex)
+                }
+            }
         }
 
-        let timeMatches = Self.orderedMatches(
-            from: cueIndices.indices, to: segments.indices,
-            sourceKey: { TimeRange(cues[cueIndices[$0]].segment) }, destinationKey: { TimeRange(segments[$0]) }
-        )
-        var matches = timeMatches
-        var nextCue = 0
-        var nextSegment = 0
-        // Text can recover retimed cues, but must not cross an exact timing match.
-        for (segmentIndex, cueIndex) in timeMatches.sorted(by: { $0.key < $1.key }) + [(segments.count, cues.count)] {
-            let textMatches = Self.orderedMatches(
-                from: nextCue..<cueIndex, to: nextSegment..<segmentIndex,
-                sourceKey: { cues[cueIndices[$0]].segment.text }, destinationKey: { payloads[$0] }
-            )
-            matches.merge(textMatches) { existing, _ in existing }
-            nextCue = cueIndex + 1
-            nextSegment = segmentIndex + 1
+        match(sourceKey: { CueContent(cues[$0].segment, text: cues[$0].segment.text) },
+              destinationKey: { CueContent(segments[$0], text: payloads[$0]) })
+        match(sourceKey: { cues[$0].segment.text }, destinationKey: { payloads[$0] })
+        match(sourceKey: { TimeRange(cues[$0].segment) }, destinationKey: { TimeRange(segments[$0]) })
+
+        if segments.count == cues.count {
+            for (index, cueIndex) in cueIndices.enumerated() where matches[index] == nil && !usedCues.contains(cueIndex) {
+                matches[index] = cueIndex
+            }
         }
-        return matches.mapValues { cueIndices[$0] }
+        return matches
     }
 
     func blocksByDestination(matching cuesByDestination: [Int: Int], end: Int) -> [Int: [String]] {
@@ -93,23 +96,14 @@ struct WebVTTDocument: Sendable {
         return result
     }
 
-    private static func orderedMatches<Key: Hashable>(
-        from source: Range<Int>, to destination: Range<Int>, sourceKey: (Int) -> Key, destinationKey: (Int) -> Key
-    ) -> [Int: Int] {
-        var candidates = Dictionary(grouping: source, by: sourceKey).mapValues { $0[...] }
-        var matches: [Int: Int] = [:]
-        var nextSource = source.lowerBound
-        for index in destination {
-            let key = destinationKey(index)
-            guard var remaining = candidates[key] else { continue }
-            remaining = remaining.drop(while: { $0 < nextSource })
-            if let match = remaining.popFirst() {
-                matches[index] = match
-                nextSource = match + 1
-            }
-            candidates[key] = remaining
+    private struct CueContent: Hashable {
+        let times: TimeRange
+        let text: String
+
+        init(_ segment: TimedText, text: String) {
+            self.times = TimeRange(segment)
+            self.text = text
         }
-        return matches
     }
 
     private struct TimeRange: Hashable {
