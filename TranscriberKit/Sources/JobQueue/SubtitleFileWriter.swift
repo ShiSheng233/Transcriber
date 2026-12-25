@@ -42,10 +42,19 @@ enum SubtitleFileWriter {
         if let directory = urls.first?.deletingLastPathComponent() {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }
-        for url in urls {
-            guard let format = format(of: url) else { continue }
-            let text = SubtitleRenderer.render(segments, as: format, originals: originals)
-            try Data(text.utf8).write(to: url, options: .withoutOverwriting)
+        var written: [URL] = []
+        do {
+            for url in urls {
+                guard let format = format(of: url) else { continue }
+                let text = SubtitleRenderer.render(segments, as: format, originals: originals)
+                try Data(text.utf8).write(to: url, options: .withoutOverwriting)
+                written.append(url)
+            }
+        } catch {
+            for url in written {
+                try? FileManager.default.removeItem(at: url)
+            }
+            throw error
         }
     }
 

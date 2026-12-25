@@ -251,6 +251,30 @@ struct QueueRecoveryTests {
         #expect(try await snapshot(queue).first?.status == .completed)
     }
 
+    @Test func failedMultiFormatExportRemovesPartialOutputAndSaveAgainSucceeds() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let queue = JobQueue(makeChatClient: { _, _ in StubChat(fails: false) })
+        let source = try file("movie.srt")
+        let first = folder.appendingPathComponent("movie.English.srt")
+        let blocked = folder.appendingPathComponent("movie.English.vtt")
+        let missing = folder.appendingPathComponent("missing.vtt")
+        try FileManager.default.createSymbolicLink(at: blocked, withDestinationURL: missing)
+        var config = configuration
+        config.output.formats = [.srt, .vtt]
+        await queue.addSubtitleTranslations([(source, nil)])
+        await queue.start(configuration: config)
+        let failed = try #require(try await idle(queue).jobs.first)
+        guard case .failed = failed.status else { Issue.record("Second write should fail"); return }
+        #expect(failed.pendingOutputURLs == [first, blocked])
+        #expect(!FileManager.default.fileExists(atPath: first.path))
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: blocked.path) == missing.path)
+        try FileManager.default.removeItem(at: blocked)
+        let saved = try await queue.saveSubtitles(of: failed.id)
+        #expect(saved == [first, blocked])
+        #expect(try saved.map { try SubtitleParser.parse(fileAt: $0) } == [failed.segments, failed.segments])
+        #expect(try await snapshot(queue).first?.status == .completed)
+    }
+
     @Test(arguments: [String.Encoding.utf8, .utf16, .utf16BigEndian, .utf16LittleEndian])
     func savingAnEditedVTTKeepsItsMetadataInPlace(_ encoding: String.Encoding) async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
