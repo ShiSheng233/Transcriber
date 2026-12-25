@@ -55,9 +55,11 @@ struct VideoFramesTests {
         #expect(frames.frame(shownAt: ms(5_000)) == 4)
     }
 
-    @Test func aFrameTimeIsNeverBeforeItsFrame() {
-        #expect(VideoFrames.time(ofFrameAppearingAt: 100.25 / 16_000) == AudioTime(samples: 101))
+    @Test func aFrameTimeIsTheNearestSampleWithHalvesRoundedUp() {
+        // Just short of the 1 ms boundary: must not reach it.
+        #expect(VideoFrames.time(ofFrameAppearingAt: 15.33 / 16_000) == AudioTime(samples: 15))
         #expect(VideoFrames.time(ofFrameAppearingAt: 100.5 / 16_000) == AudioTime(samples: 101))
+        #expect(VideoFrames.time(ofFrameAppearingAt: 101.5 / 16_000) == AudioTime(samples: 102))
         for milliseconds in 0..<10_000 {
             #expect(VideoFrames.time(ofFrameAppearingAt: Double(milliseconds) * 0.001) == AudioTime(milliseconds: milliseconds))
         }

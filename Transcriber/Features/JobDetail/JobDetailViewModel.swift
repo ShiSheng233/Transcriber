@@ -194,13 +194,13 @@ final class JobDetailViewModel {
         AudioTime(samples: Int(max(seconds, 0) * Double(AudioTime.sampleRate)))
     }
 
-    /// Where to seek to show the frame appearing at `time`: a thousandth of a
-    /// sample later, which covers the tolerance of `VideoFrames.time` and
-    /// still reads back as `time`.
+    /// Where to seek to show the frame appearing at `time`. Frame times are
+    /// rounded to samples, so the frame can start almost half a sample later.
+    /// Seeking that far in is inside the frame and still reads back as `time`.
     func seekTarget(for time: AudioTime) -> CMTime {
         let ticksPerSample: CMTimeValue = 1_000
         return CMTime(
-            value: CMTimeValue(time.samples) * ticksPerSample + 1,
+            value: CMTimeValue(time.samples) * ticksPerSample + ticksPerSample / 2 - 1,
             timescale: CMTimeScale(AudioTime.sampleRate) * CMTimeScale(ticksPerSample))
     }
 

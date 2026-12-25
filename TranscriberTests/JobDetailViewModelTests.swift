@@ -199,11 +199,11 @@ final class JobDetailViewModelTests {
         #expect(detail.playheadTime(playingAt: -1) == .zero)
     }
 
-    @Test func aFrameSeekIsJustAfterTheFrameAndReadsBackAsItsTime() {
+    @Test func aFrameSeekIsAlmostHalfASampleInAndReadsBackAsItsTime() {
         let detail = makeViewModel()
         for sample in Array(0..<10_000) + Array(100_000_000..<100_010_000) {
             let target = detail.seekTarget(for: AudioTime(samples: sample))
-            #expect(target > CMTime(value: CMTimeValue(sample), timescale: 16_000))
+            #expect(target == CMTime(value: CMTimeValue(sample) * 1_000 + 499, timescale: 16_000_000))
             #expect(AudioTime(seconds: target.seconds) == AudioTime(samples: sample))
         }
     }
