@@ -68,6 +68,15 @@ struct StereoPanAnalyzerTests {
         #expect(decoded.isStereo == (channelCount == 2))
         #expect(decoded.left.count == Int(frameCount))
         #expect(decoded.right.count == Int(frameCount))
+        var streamedLeft: [Float] = []
+        var streamedRight: [Float] = []
+        let isStereo = try MediaDecoder().decodeStereoAudio(at: url, chunkSize: 128) { chunk in
+            streamedLeft.append(contentsOf: chunk.left)
+            streamedRight.append(contentsOf: chunk.right)
+        }
+        #expect(isStereo == decoded.isStereo)
+        #expect(streamedLeft == decoded.left)
+        #expect(streamedRight == decoded.right)
         let cue = Self.cue(0, Int(frameCount))
         let placed = try #require(analyzer.analyze(mediaAt: url, segments: [cue]).first)
         if channelCount == 2 {
@@ -80,6 +89,42 @@ struct StereoPanAnalyzerTests {
         } else {
             #expect(placed == cue)
         }
+    }
+
+    @Test func streamsOverlappingAndTruncatedCuesAcrossChunksInInputOrder() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let chunkBoundary = MediaDecoder.defaultChunkSize
+        let tailLength = 16_000
+        let frameCount = chunkBoundary + tailLength
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: Double(AudioTime.sampleRate), channels: 2))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frameCount)))
+        let channels = try #require(buffer.floatChannelData)
+        buffer.frameLength = buffer.frameCapacity
+        for index in 0..<frameCount {
+            let sample: Float = index.isMultiple(of: 2) ? 0.5 : -0.5
+            channels[0][index] = index < chunkBoundary ? sample : 0
+            channels[1][index] = index < chunkBoundary ? 0 : sample
+        }
+        do {
+            let file = try AVAudioFile(forWriting: url, settings: format.settings)
+            try file.write(from: buffer)
+        }
+
+        let cues = [
+            Self.cue(chunkBoundary, frameCount), Self.cue(0, 4),
+            Self.cue(chunkBoundary - tailLength, frameCount + tailLength),
+            Self.cue(chunkBoundary - tailLength, frameCount), Self.cue(frameCount, frameCount + 1),
+        ]
+        var deliveredChunks = 0
+        #expect(try MediaDecoder().decodeStereoAudio(at: url) { _ in deliveredChunks += 1 })
+        #expect(deliveredChunks > 1)
+
+        let placed = try analyzer.analyze(mediaAt: url, segments: cues)
+        let decoded = try MediaDecoder().decodeStereoAudio(at: url)
+        #expect(placed == analyzer.analyze(left: decoded.left, right: decoded.right, segments: cues))
+        #expect(placed.map { $0.spatialPlacement?.startPan } == [1, -1, -1, -1, nil])
+        #expect(placed.map { $0.spatialPlacement?.endPan } == [1, -1, 1, 1, nil])
     }
 
     @Test func reportsUnreadableMediaWithoutDroppingCues() {

@@ -37,19 +37,40 @@ public struct MediaDecoder: Sendable {
     }
 
     public func decodeStereoAudio(at url: URL) throws -> DecodedStereoAudio {
+        var left: [Float] = []
+        var right: [Float] = []
+        let isStereo = try decodeStereoAudio(at: url) { chunk in
+            left.append(contentsOf: chunk.left)
+            right.append(contentsOf: chunk.right)
+        }
+        return DecodedStereoAudio(left: left, right: right, isStereo: isStereo)
+    }
+
+    /// Delivers both 16 kHz channels in chunks of about `chunkSize` frames.
+    /// Returns whether the original stream had at least two channels.
+    public func decodeStereoAudio(
+        at url: URL,
+        chunkSize: Int = Self.defaultChunkSize,
+        consume: ((left: [Float], right: [Float])) throws -> Void
+    ) throws -> Bool {
         try Task.checkCancellation()
         let input = try MediaInput(url: url)
         let stereoChannelCount: Int32 = 2
-        var left: [Float] = []
-        var right: [Float] = []
-        _ = try decode(input, deliveringEvery: Self.defaultChunkSize * Int(stereoChannelCount), channelCount: stereoChannelCount) { samples in
+        let packedChunkSize = min(max(chunkSize, 1), Int.max / Int(stereoChannelCount)) * Int(stereoChannelCount)
+        _ = try decode(input, deliveringEvery: packedChunkSize, channelCount: stereoChannelCount) { samples in
+            try Task.checkCancellation()
+            var left: [Float] = []
+            var right: [Float] = []
+            left.reserveCapacity(samples.count / Int(stereoChannelCount))
+            right.reserveCapacity(samples.count / Int(stereoChannelCount))
             for index in stride(from: 0, to: samples.count, by: Int(stereoChannelCount)) {
                 left.append(samples[index])
                 right.append(samples[index + 1])
             }
+            try consume((left, right))
         }
         try Task.checkCancellation()
-        return DecodedStereoAudio(left: left, right: right, isStereo: input.channelCount >= stereoChannelCount)
+        return input.channelCount >= stereoChannelCount
     }
 
     /// Keep up to 110 MiB of samples in memory. For longer or unmeasured
