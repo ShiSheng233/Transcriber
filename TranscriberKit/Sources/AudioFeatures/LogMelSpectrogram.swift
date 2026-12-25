@@ -25,6 +25,8 @@ public struct LogMelSpectrogram: Sendable {
 
     private static let fftLength = 400
     private static let wholeSignalPaddingSampleCount = 160
+    /// Reflect padding reads one sample beyond the half-window, after trailing silence is appended.
+    public static let minimumWholeSignalSampleCount = fftLength / 2 + 1 - wholeSignalPaddingSampleCount
     private static let frequencyBinCount = fftLength / 2 + 1
     private static let powerFloor = 1e-10
     private static let dynamicRangeLog10 = 8.0

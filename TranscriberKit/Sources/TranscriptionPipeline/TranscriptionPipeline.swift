@@ -21,6 +21,7 @@ public struct TranscriptionPipeline: Sendable {
         /// Seeds temperature-fallback sampling (combined with the chunk index),
         /// so the same input always gives the same subtitles.
         public var samplingSeed: UInt64
+        public var alignmentSentinel: ChunkQualitySentinel.Settings?
 
         public init(
             vad: VADSettings,
@@ -29,7 +30,8 @@ public struct TranscriptionPipeline: Sendable {
             merge: MergeSettings,
             cleanup: TextCleanupSettings = .none,
             concurrentChunkCount: Int,
-            samplingSeed: UInt64
+            samplingSeed: UInt64,
+            alignmentSentinel: ChunkQualitySentinel.Settings? = nil
         ) {
             self.vad = vad
             self.chunking = chunking
@@ -38,6 +40,7 @@ public struct TranscriptionPipeline: Sendable {
             self.cleanup = cleanup
             self.concurrentChunkCount = concurrentChunkCount
             self.samplingSeed = samplingSeed
+            self.alignmentSentinel = alignmentSentinel
         }
 
         public static let chickenRice = Settings(
@@ -118,7 +121,8 @@ public struct TranscriptionPipeline: Sendable {
                 voiceActivityDetector: detector,
                 segmentGenerator: segmentGenerator,
                 spectrogram: spectrogram,
-                samplingSeed: settings.samplingSeed
+                samplingSeed: settings.samplingSeed,
+                alignmentSentinel: settings.alignmentSentinel
             ))
         case .vadGroups:
             recognizer = .groups(GroupTranscriber(
