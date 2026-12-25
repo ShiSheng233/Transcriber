@@ -11,7 +11,7 @@ import TranscriberCore
 public struct MediaDecoder: Sendable {
     public enum TimestampHandling: Sendable {
         /// Fill holes with silence and drop overlaps, so the audio keeps the
-        /// file's timeline. Identical to `joinFrames` for files without holes.
+        /// file's timeline. Rejects gaps that would require excessive padding.
         case followTimestamps
         /// The original pipeline: frames end to end, whatever their timestamps.
         case joinFrames
@@ -72,6 +72,8 @@ public struct MediaDecoder: Sendable {
             }
             return .file(file, sampleCount: sampleCount, timestampJumps: output.timestampJumps)
         } catch is AudioResampler.SampleLimitExceeded {
+            return nil
+        } catch MediaDecodingError.unsafeAudioTimestamp {
             return nil
         }
     }
@@ -264,23 +266,20 @@ public struct MediaDecoder: Sendable {
         }
 
         mutating func append(_ frame: UnsafeMutablePointer<AVFrame>, recordsJumps: Bool = true) throws {
+            let position = AudioTime(samples: deliveredSampleCount + samples.count)
+            try resampler.resample(frame, timeBase: timeBase, into: &samples)
             let timestamp = frame.pointee.best_effort_timestamp
             if recordsJumps, timestamp != AudioResampler.noTimestamp, frame.pointee.sample_rate > 0 {
                 let startSeconds = Double(timestamp) * av_q2d(timeBase)
                 let durationSeconds = Double(frame.pointee.nb_samples) / Double(frame.pointee.sample_rate)
-                if let jump = timestampTracker.jump(atFrameStartingAt: startSeconds, durationSeconds: durationSeconds) {
-                    // Reject oversized holes before libswresample injects silence.
-                    if let limit = resampler.maximumSamples,
-                       jump > AudioTime(samples: limit - samples.count).seconds {
-                        throw AudioResampler.SampleLimitExceeded.exceeded
-                    }
+                if let jump = timestampTracker.jump(atFrameStartingAt: startSeconds, durationSeconds: durationSeconds),
+                   let offset = Int(exactly: (jump * Double(AudioTime.sampleRate)).rounded(.toNearestOrEven)) {
                     timestampJumps.append(AudioTimestampJump(
-                        position: AudioTime(samples: deliveredSampleCount + samples.count),
-                        offset: AudioTime(seconds: jump)
+                        position: position,
+                        offset: AudioTime(samples: offset)
                     ))
                 }
             }
-            try resampler.resample(frame, timeBase: timeBase, into: &samples)
         }
     }
 
