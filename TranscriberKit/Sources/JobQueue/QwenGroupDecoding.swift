@@ -1,7 +1,7 @@
 enum QwenGroupDecoding {
     private static let retryPenalty: Float = 1.1
-    private static let minimumLoopLength = 12
-    private static let minimumCopies = 4
+    private static let minimumLoopLength = 20
+    private static let minimumCopies = 5
 
     static func transcribe(dropsRepetitionLoops: Bool, generate: (Float) -> String) throws -> String? {
         // MLX Audio's 24-token backstop is active only with a penalty of 1.

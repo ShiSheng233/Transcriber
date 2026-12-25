@@ -4,7 +4,7 @@ import Testing
 struct QwenGroupDecodingTests {
     private static let loop = "そうです。そうです。そうです。そうです。そうです。"
 
-    @Test(arguments: ["今日は天気がいいですね。", "はい、はい、分かりました。", ""])
+    @Test(arguments: ["今日は天気がいいですね。", "はい、はい、分かりました。", "待って待って待って待って、危ない！", ""])
     func nonLoopingTextIsKeptWithoutRetry(_ text: String) throws {
         var penalties: [Float] = []
         let result = try QwenGroupDecoding.transcribe(dropsRepetitionLoops: true) { penalty in
