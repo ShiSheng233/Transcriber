@@ -117,6 +117,71 @@ struct MediaDecoderTests {
         #expect(abs(audio.duration.seconds - 2) < 0.07)
     }
 
+    /// late-audio.mkv and .mp4: 8 s of black picture with a 440 Hz tone
+    /// starting at 1.5 s (6 s long in the .mkv, 2 s in the .mp4):
+    /// `ffmpeg -f lavfi -i color=black:size=16x16:rate=1:duration=8
+    ///  -itsoffset 1.5 -f lavfi -i sine=frequency=440:sample_rate=16000:duration=6
+    ///  -map 0:v -map 1:a -c:v mpeg4 -c:a flac late-audio.mkv` (`-c:a aac` for .mp4)
+    @Test(arguments: ["late-audio.mkv", "late-audio.mp4"])
+    func padsAudioThatStartsAfterThePicture(fileName: String) throws {
+        let url = try Self.fixtureURL(fileName)
+        let audio = try MediaDecoder().decodeAudio(at: url)
+        let joined = try MediaDecoder(timestampHandling: .joinFrames).decodeAudio(at: url)
+
+        let silence = audio.samples.count - joined.samples.count
+        #expect(audio.samples == [Float](repeating: 0, count: max(silence, 0)) + joined.samples)
+        // The AAC priming frame is part of the .mp4's delay, so measure the tone.
+        let onset = try #require(audio.samples.firstIndex { abs($0) > 0.01 })
+        #expect(abs(AudioTime(samples: onset).seconds - 1.5) < 0.001)
+        #expect(audio.timestampJumps.isEmpty)
+    }
+
+    @Test func keepsTheLateStartInPiecesPrefetchAndRanges() async throws {
+        let url = try Self.fixtureURL("late-audio.mkv")
+        let decoder = MediaDecoder()
+        let whole = try decoder.decodeAudio(at: url)
+
+        var pieces: [[Float]] = []
+        try decoder.decodeAudio(at: url, chunkSize: 4_000) { pieces.append($0) }
+        #expect(pieces.flatMap { $0 } == whole.samples)
+        let disk = try #require(try decoder.prefetchAudio(at: url, memoryBudget: .zero))
+        #expect(try await disk.decodedAudio() == whole)
+
+        // Before the audio, across its start, and late enough to seek.
+        for (start, end) in [(0.0, 1.0), (1.0, 2.0), (2.5, 3.0), (5.0, 6.0)] {
+            let range = AudioTime(seconds: start)..<AudioTime(seconds: end)
+            #expect(try decoder.decodeAudio(at: url, in: range) == Array(whole.samples[range.lowerBound.samples..<range.upperBound.samples]))
+        }
+    }
+
+    /// long-delay.mkv: the tone starts 150 s after the one-frame picture.
+    /// `ffmpeg -f lavfi -i color=black:size=16x16:rate=1:duration=1
+    ///  -itsoffset 150 -f lavfi -i sine=frequency=440:sample_rate=16000:duration=1
+    ///  -map 0:v -map 1:a -c:v mpeg4 -c:a flac long-delay.mkv`
+    @Test func deliversALongDelayInPieces() async throws {
+        let url = try Self.fixtureURL("long-delay.mkv")
+        let decoder = MediaDecoder()
+        let whole = try decoder.decodeAudio(at: url)
+        let silence = AudioTime(seconds: 150).samples
+        #expect(whole.samples.count == silence + AudioTime(seconds: 1).samples)
+
+        var pieces: [[Float]] = []
+        try decoder.decodeAudio(at: url) { pieces.append($0) }
+        #expect(pieces.flatMap { $0 } == whole.samples)
+        #expect(pieces.map(\.count).max() == MediaDecoder.defaultChunkSize)
+
+        let disk = try #require(try decoder.prefetchAudio(at: url, memoryBudget: .zero))
+        #expect(try await disk.decodedAudio() == whole)
+        // A delay that only just overflows the memory budget spools to disk too.
+        let overflowing = try #require(try decoder.prefetchAudio(at: url, memoryBudget: AudioTime(seconds: 100)))
+        #expect(try await overflowing.decodedAudio() == whole)
+
+        for (start, end) in [(1.0, 2.0), (59.5, 60.5), (149.5, 150.5)] {
+            let range = AudioTime(seconds: start)..<AudioTime(seconds: end)
+            #expect(try decoder.decodeAudio(at: url, in: range) == Array(whole.samples[range.lowerBound.samples..<range.upperBound.samples]))
+        }
+    }
+
     @Test func smallTimestampJitterIsNotAJump() {
         var tracker = AudioTimestampTracker()
         #expect(tracker.jump(atFrameStartingAt: 0, durationSeconds: 0.064) == nil)
