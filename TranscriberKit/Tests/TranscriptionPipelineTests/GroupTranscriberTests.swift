@@ -9,7 +9,7 @@ struct GroupTranscriberTests {
             TimedText(start: AudioTime(milliseconds: 100), end: AudioTime(milliseconds: 500), text: "はい"),
             TimedText(start: AudioTime(milliseconds: 900), end: AudioTime(milliseconds: 1210), text: "次"),
         ]
-        let transcriber = GroupTranscriber(recognize: { _, _, _ in
+        let transcriber = GroupTranscriber(recognize: { _, _, _, _ in
             GroupTranscript(text: "はい。次！", words: words)
         }, settings: .chunks) // 200 ms of leading silence
         let cues = try await transcriber.transcribe(
@@ -29,7 +29,7 @@ struct GroupTranscriberTests {
         var settings = TranscriptionPipeline.Settings.chickenRice
         settings.segmentation.leadingSilence = .zero
         settings.merge.isEnabled = false
-        let pipeline = TranscriptionPipeline(vadModel: nil, settings: settings) { signal in
+        let pipeline = TranscriptionPipeline(vadModel: nil, settings: settings) { signal, _ in
             let text = signal.first == 0 ? "Next" : "First"
             let word = TimedText(start: AudioTime(seconds: 1), end: AudioTime(seconds: 2), text: text)
             return GroupTranscript(text: text, words: [word])
@@ -56,7 +56,7 @@ struct GroupTranscriberTests {
     @Test func unavailableAlignmentKeepsTheTranscriptAndReportsTheAffectedWindow() async throws {
         let group = AudioChunk(index: 3, startSeconds: 1, endSeconds: 2)
         let failed = Mutex<AudioChunk?>(nil)
-        let transcriber = GroupTranscriber(recognize: { _, _, _ in
+        let transcriber = GroupTranscriber(recognize: { _, _, _, _ in
             GroupTranscript(text: "Hello!", words: [])
         }, settings: .chunks)
         let cues = try await transcriber.transcribe(
@@ -66,5 +66,19 @@ struct GroupTranscriberTests {
         }
         #expect(failed.withLock { $0 } == group)
         #expect(cues == [TimedText(start: AudioTime(seconds: 1), end: AudioTime(seconds: 2), text: "Hello!")])
+    }
+
+    @Test func eachRecognitionPassesItsOwnContextToTheSamePipeline() async throws {
+        let contexts = Mutex<[String]>([])
+        let pipeline = TranscriptionPipeline(vadModel: nil, settings: .chickenRice) { _, context in
+            contexts.withLock { $0.append(context) }
+            return GroupTranscript(text: "Hello")
+        }
+        let samples = [Float](repeating: 1, count: AudioTime.sampleRate)
+        var options = TranscriptionPipeline.Options()
+        options.qwenContext = "星野, アクア"
+        _ = try await pipeline.transcribe(audio: .init(samples: samples, timestampJumps: []), options: options, progress: { _ in })
+        _ = try await pipeline.transcribe(samples: samples)
+        #expect(contexts.withLock { $0 } == ["星野, アクア", ""])
     }
 }

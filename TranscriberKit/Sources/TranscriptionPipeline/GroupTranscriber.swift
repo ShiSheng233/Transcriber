@@ -4,7 +4,7 @@ import WhisperDecoding
 
 /// Maps model-local word times back to the file. Text-only models use the whole group.
 struct GroupTranscriber: Sendable {
-    typealias Recognize = @Sendable (_ signal: [Float], _ index: Int, _ dropsRepetitionLoops: Bool) async throws
+    typealias Recognize = @Sendable (_ signal: [Float], _ index: Int, _ dropsRepetitionLoops: Bool, _ qwenContext: String) async throws
         -> GroupTranscript?
 
     let recognize: Recognize
@@ -16,7 +16,7 @@ struct GroupTranscriber: Sendable {
     }
 
     init(segmentGenerator: SegmentGenerator, spectrogram: LogMelSpectrogram, settings: SegmentationSettings, samplingSeed: UInt64) {
-        self.init(recognize: { signal, index, dropsRepetitionLoops in
+        self.init(recognize: { signal, index, dropsRepetitionLoops, _ in
             var generator = SeededRandomNumberGenerator(seed: samplingSeed &+ UInt64(index))
             guard let decoded = try segmentGenerator.text(for: spectrogram.features(for: signal), generator: &generator) else {
                 return nil
@@ -30,7 +30,7 @@ struct GroupTranscriber: Sendable {
     /// - Parameter dropsRepetitionLoops: leave out text still repetitive
     ///   after every temperature (`SubtitleFilterSettings`).
     func transcribe(
-        _ group: AudioChunk, of samples: [Float], dropsRepetitionLoops: Bool,
+        _ group: AudioChunk, of samples: [Float], dropsRepetitionLoops: Bool, qwenContext: String = "",
         progress: @Sendable (TranscriptionPipeline.Progress) -> Void
     ) async throws -> [TimedText] {
         let range = group.sampleRange(inAudioOfLength: samples.count)
@@ -41,7 +41,7 @@ struct GroupTranscriber: Sendable {
         let leadingSilence = settings.leadingSilence
         let signal = leadingSilence == .zero && range == samples.indices
             ? samples : [Float](repeating: 0, count: leadingSilence.samples) + groupSamples
-        guard let decoded = try await recognize(signal, group.index, dropsRepetitionLoops) else { return [] }
+        guard let decoded = try await recognize(signal, group.index, dropsRepetitionLoops, qwenContext) else { return [] }
         let start = AudioTime(samples: range.lowerBound)
         let end = AudioTime(samples: range.upperBound)
         if let words = decoded.words {
