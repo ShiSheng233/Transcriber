@@ -14,13 +14,18 @@ public actor JobQueue {
         public var engine: EngineSettings
         /// Optional removal of likely-wrong subtitles; off reproduces the original.
         public var filter: SubtitleFilterSettings
+        public var enhanceAudioForVAD: Bool
         public var output: OutputSettings
         /// `nil` skips the LLM step.
         public var llm: LLMConfiguration?
 
-        public init(engine: EngineSettings, filter: SubtitleFilterSettings = .none, output: OutputSettings, llm: LLMConfiguration? = nil) {
+        public init(
+            engine: EngineSettings, filter: SubtitleFilterSettings = .none, enhanceAudioForVAD: Bool = false,
+            output: OutputSettings, llm: LLMConfiguration? = nil
+        ) {
             self.engine = engine
             self.filter = filter
+            self.enhanceAudioForVAD = enhanceAudioForVAD
             self.output = output
             self.llm = llm
         }
@@ -708,7 +713,10 @@ public actor JobQueue {
         }
         try Task.checkCancellation()
         let pipeline = try await loadPipeline(model, for: jobID, settings: configuration.engine)
-        return try await pipeline.transcribe(fileAt: mediaURL, from: start, to: end, options: .init(filter: configuration.filter))
+        return try await pipeline.transcribe(
+            fileAt: mediaURL, from: start, to: end,
+            options: .init(filter: configuration.filter, enhanceAudioForVAD: configuration.enhanceAudioForVAD)
+        )
     }
 
     /// Hands recognition to the next waiter, or frees it.
@@ -862,7 +870,7 @@ public actor JobQueue {
             guard await beginRecognition() else { throw CancellationError() }
             defer { endRecognition() }
             try Task.checkCancellation()
-            let segments = try await recognizeSpeech(in: job, with: model, settings: configuration.engine, filter: configuration.filter)
+            let segments = try await recognizeSpeech(in: job, with: model, configuration: configuration)
             try Task.checkCancellation()
             guard let llm = configuration.llm, llm.settings.isEnabled, !segments.isEmpty else {
                 return FinishedSubtitles(segments: segments)
@@ -958,11 +966,10 @@ public actor JobQueue {
     private func recognizeSpeech(
         in job: Job,
         with model: RecognitionModel,
-        settings: EngineSettings,
-        filter: SubtitleFilterSettings
+        configuration: Configuration
     ) async throws -> [TimedText] {
         try Task.checkCancellation()
-        let pipeline = try await loadPipeline(model, for: job.id, settings: settings)
+        let pipeline = try await loadPipeline(model, for: job.id, settings: configuration.engine)
         try Task.checkCancellation()
         update(job.id) { $0.status = .decodingAudio }
 
@@ -972,7 +979,11 @@ public actor JobQueue {
         let segments = try await withOrderedProgress { queue, progress in
             queue.record(progress, for: jobID)
         } work: { report in
-            let options = TranscriptionPipeline.Options(filter: filter, audioDecoded: waveformKeeper(for: job.sourceURL))
+            let options = TranscriptionPipeline.Options(
+                filter: configuration.filter,
+                enhanceAudioForVAD: configuration.enhanceAudioForVAD,
+                audioDecoded: waveformKeeper(for: job.sourceURL)
+            )
             if let audio = try await takePrefetchedAudio(for: job) {
                 return try await pipeline.transcribe(audio: audio, options: options, progress: report)
             }

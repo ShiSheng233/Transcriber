@@ -15,13 +15,16 @@ struct ChunkTranscriber: Sendable {
 
     /// - Parameter dropsRepetitionLoops: leave out text still repetitive
     ///   after every temperature (`SubtitleFilterSettings`).
-    func transcribe(_ chunk: AudioChunk, of samples: [Float], dropsRepetitionLoops: Bool) throws -> [TimedText] {
-        let chunkSamples = Array(samples[chunk.sampleRange(inAudioOfLength: samples.count)])
+    func transcribe(
+        _ chunk: AudioChunk, of samples: [Float], vadSamples: [Float]?, dropsRepetitionLoops: Bool
+    ) throws -> [TimedText] {
+        let range = chunk.sampleRange(inAudioOfLength: samples.count)
+        let chunkSamples = Array(samples[range])
         guard !chunkSamples.isEmpty else {
             return []
         }
 
-        let speech = try voiceActivityDetector.speechSpans(in: chunkSamples)
+        let speech = try voiceActivityDetector.speechSpans(in: vadSamples.map { Array($0[range]) } ?? chunkSamples)
         guard !speech.isEmpty else {
             return []  // faster-whisper decodes an empty signal: no segments
         }
