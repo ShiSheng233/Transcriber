@@ -71,7 +71,6 @@ final class JobInspectorViewController: NSViewController {
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
-        stack.detachesHiddenViews = true
         for view in [actions, factsSection, filesSection] {
             stack.setCustomSpacing(20, after: view)
         }
@@ -132,11 +131,8 @@ final class JobInspectorViewController: NSViewController {
         renderFiles(job.outputURLs.filter { $0.lastPathComponent != job.sourceURL.lastPathComponent })
         linesSection.isHidden = !editor.isEditable
         let count = editor.selection.count
-        linesTitle.stringValue = switch count {
-        case 0: String(localized: "Select lines to redo them")
-        case 1: String(localized: "1 Selected Line")
-        default: String(localized: "\(count) Selected Lines")
-        }
+        linesTitle.isHidden = count < 2  // the highlighted row, or the editor's hint, says it
+        linesTitle.stringValue = String(localized: "\(count) Selected Lines")
         for button in lineButtons {
             button.isEnabled = button.action.map(isCommandEnabled) ?? false
         }

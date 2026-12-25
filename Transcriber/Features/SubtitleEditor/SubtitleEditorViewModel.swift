@@ -168,10 +168,6 @@ final class SubtitleEditorViewModel {
         activeIndex.map { displayedLines[$0] }
     }
 
-    var activeDuration: String {
-        activeLine.map { SubtitleTimeFormat.string($0.end - $0.start) } ?? ""
-    }
-
     var canEditSelection: Bool {
         isEditable && !selection.isEmpty
     }
