@@ -68,8 +68,8 @@ struct WebVTTDocument: Sendable {
 
         match(sourceKey: { CueContent(cues[$0].segment, text: cues[$0].segment.text) },
               destinationKey: { CueContent(segments[$0], text: payloads[$0]) })
-        match(sourceKey: { cues[$0].segment.text }, destinationKey: { payloads[$0] })
         match(sourceKey: { TimeRange(cues[$0].segment) }, destinationKey: { TimeRange(segments[$0]) })
+        match(sourceKey: { cues[$0].segment.text }, destinationKey: { payloads[$0] })
 
         if segments.count == cues.count {
             for (index, cueIndex) in cueIndices.enumerated() where matches[index] == nil && !usedCues.contains(cueIndex) {

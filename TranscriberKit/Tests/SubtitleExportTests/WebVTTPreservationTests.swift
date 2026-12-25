@@ -83,6 +83,14 @@ struct WebVTTPreservationTests {
         #expect(rendered.hasSuffix("\n\nNOTE trailing\n\n"))
     }
 
+    @Test func keepsCueMetadataWhenReplaceAllReusesAnotherCuesText() {
+        let segments = [cue(1, "Second"), cue(3, "Changed second"), cue(5, "Third")]
+        let rendered = SubtitleRenderer.render(segments, as: .vtt, preserving: source)
+        #expect(SubtitleParser.parse(rendered) == segments)
+        #expect(rendered.contains("\n1\n00:00:01.000 --> 00:00:02.000 position:50% region:lower\nSecond"))
+        #expect(rendered.contains("\nsecond\n00:00:03.000 --> 00:00:04.000\talign:end\tline:90%\nChanged second"))
+    }
+
     @Test func preservesCueMetadataWhenRetimingChangesTheOrder() {
         let segments = [cue(3, "Second"), cue(4, "First"), cue(5, "Third")]
         let rendered = SubtitleRenderer.render(segments, as: .vtt, preserving: source)
