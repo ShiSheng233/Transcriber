@@ -25,7 +25,7 @@ struct ActivityViewModelTests {
             try #require(ContinuousClock.now < deadline, "Activity did not receive the failed job")
             try await Task.sleep(for: Self.pollInterval)
         }
-        #expect(activity.idleText == "Ready")
+        #expect(activity.idleText.isEmpty)
     }
 
     @Test func historyAndLiveErrorsStayInOrderWhenDetailsAreRestored() async throws {

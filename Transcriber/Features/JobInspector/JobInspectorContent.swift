@@ -33,7 +33,7 @@ struct JobInspectorContent: Equatable {
             if isEdited {
                 .save
             } else {
-                job.kind == .subtitleEditing || job.outputURLs.isEmpty ? nil : .showSubtitles
+                job.outputURLs.isEmpty ? nil : .showSubtitles
             }
         default: .cancel
         }

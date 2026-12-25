@@ -115,16 +115,16 @@ final class SpellingCheckSheet: NSWindowController {
     private func show(_ next: SubtitleEditorViewModel.Misspelling?) {
         misspelling = next
         let dictionary = editor.spellingDictionaryName.map { String(localized: "Dictionary: \($0)") }
-            ?? String(localized: "Each word is checked in the language it appears to be in")
         if let next {
             foundAny = true
-            locationLabel.stringValue = String(localized: "Line \(next.lineIndex + 1). \(dictionary)")
+            let line = String(localized: "Line \(next.lineIndex + 1)")
+            locationLabel.stringValue = dictionary.map { "\(line). \($0)" } ?? line
             contextLabel.attributedStringValue = Self.context(of: next)
             replacementField.stringValue = next.suggestions.first ?? next.word
             statusLabel.stringValue = ""
             showLine(next.lineIndex)
         } else {
-            locationLabel.stringValue = dictionary
+            locationLabel.stringValue = dictionary ?? ""
             contextLabel.stringValue = ""
             replacementField.stringValue = ""
             statusLabel.stringValue = foundAny

@@ -102,10 +102,10 @@ final class ActivityViewModel {
         tasks.forEach { $0.cancel() }
     }
 
-    /// The status bar's first line when idle: the last main step if it went
-    /// wrong and nothing else shows it.
+    /// The status bar's first line when idle: empty unless the last main step
+    /// went wrong and nothing else shows it.
     var idleText: String {
-        unshownProblem.map(message(of:)) ?? String(localized: "Ready")
+        unshownProblem.map(message(of:)) ?? ""
     }
 
     var latestLevel: LogEntry.Level? {
