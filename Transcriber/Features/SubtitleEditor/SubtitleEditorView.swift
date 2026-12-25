@@ -37,6 +37,7 @@ final class SubtitleEditorView: NSView {
     private let textHint = NSTextField(labelWithString: String(localized: "Select a line to edit it"))
     private var displayedRows: [SubtitleEditorViewModel.Row] = []
     private var displayedActiveIndex: Int?
+    private var displayedFindMatch: SubtitleEditorViewModel.SearchMatch?
     /// The active line's times as shown, to tell a typed time from one that
     /// was only focused (the field shows centiseconds; the line has more).
     private var displayedTimes: [ObjectIdentifier: String] = [:]
@@ -128,6 +129,7 @@ final class SubtitleEditorView: NSView {
 
     private func hideFindBar() {
         findBar.isHidden = true
+        viewModel.clearSearchMatch()
         window?.makeFirstResponder(tableView)
     }
 
@@ -367,14 +369,34 @@ final class SubtitleEditorView: NSView {
         // two equal, so a difference is an undo or an answer from a model.
         // Text an input method is still composing is left alone.
         let text = line?.text ?? ""
+        let textChanged = textView.string != text
         if viewModel.activeIndex != displayedActiveIndex {
             displayedActiveIndex = viewModel.activeIndex
             textView.string = text
-        } else if textView.string != text, !textView.hasMarkedText() {
+        } else if textChanged, !textView.hasMarkedText() {
             let cursor = min(textView.selectedRange().location, (text as NSString).length)
             textView.string = text
             textView.setSelectedRange(NSRange(location: cursor, length: 0))
         }
+        updateFindHighlight(textChanged: textChanged)
+    }
+
+    private func updateFindHighlight(textChanged: Bool) {
+        let match = findBar.activeMatch
+        guard match != displayedFindMatch || (textChanged && match != nil) else { return }
+        let textRange = NSRange(location: 0, length: textView.string.utf16.count)
+        if displayedFindMatch?.range.length ?? 0 > 0, textRange.length > 0 {
+            textView.layoutManager?.removeTemporaryAttribute(.backgroundColor, forCharacterRange: textRange)
+            textView.layoutManager?.removeTemporaryAttribute(.foregroundColor, forCharacterRange: textRange)
+        }
+        displayedFindMatch = match
+        guard let range = match?.range, NSMaxRange(range) <= NSMaxRange(textRange) else { return }
+        if range.length > 0 {
+            textView.layoutManager?.addTemporaryAttributes(
+                [.backgroundColor: NSColor.findHighlightColor, .foregroundColor: NSColor.black], forCharacterRange: range
+            )
+        }
+        textView.scrollRangeToVisible(range)
     }
 
     /// Shows a time, unless the user is typing another one.
