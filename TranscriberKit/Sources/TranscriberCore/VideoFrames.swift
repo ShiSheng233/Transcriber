@@ -63,6 +63,15 @@ public struct VideoFrames: Hashable, Sendable {
         return AudioTime(samples: Int(clamping: Int128(edge.samples) + samples))
     }
 
+    /// The `AudioTime` of a frame appearing at `seconds`: the nearest sample,
+    /// with halves rounded up so a frame never starts half a sample or more
+    /// after its time. The tolerance, in samples, keeps floating-point noise
+    /// from rounding a half down.
+    public static func time(ofFrameAppearingAt seconds: Double) -> AudioTime {
+        let tolerance = 0.000_001
+        return AudioTime(samples: Int((seconds * Double(AudioTime.sampleRate) + 0.5 + tolerance).rounded(.down)))
+    }
+
     /// Aegisub `FrameAtTime(time, START)`: the first frame shown at or after
     /// `time`, the one a line starting then appears on.
     public func firstFrame(shownFrom time: AudioTime) -> Int {
@@ -88,6 +97,27 @@ public struct VideoFrames: Hashable, Sendable {
     /// the last one a line ending then is on.
     public func lastFrame(shownBefore time: AudioTime) -> Int {
         Int(clamping: Int128(firstFrame(shownFrom: time)) - 1)
+    }
+
+    /// Aegisub `FrameAtTime(time, EXACT)`: the frame on screen at `time`,
+    /// the last one that has appeared by then. Stays within the video: the
+    /// first frame before it starts, the last one after it ends.
+    public func frame(shownAt time: AudioTime) -> Int {
+        let index = Self.firstIndex(atOrAfter: time, in: frameTimes)
+        if index < frameCount, frameTimes[index] == time {
+            return index
+        }
+        return max(index - 1, 0)
+    }
+
+    /// The first keyframe later than `frame`; `nil` when there is none.
+    public func keyframe(after frame: Int) -> Int? {
+        keyframes.first { $0 > frame }
+    }
+
+    /// The last keyframe earlier than `frame`; `nil` when there is none.
+    public func keyframe(before frame: Int) -> Int? {
+        keyframes.last { $0 < frame }
     }
 
     /// Aegisub `TimeAtFrame(frame, START)`: a start that shows first on

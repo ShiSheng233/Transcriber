@@ -1,4 +1,5 @@
 import AudioOverview
+import CoreMedia
 import Foundation
 import Testing
 import TranscriberCore
@@ -191,6 +192,22 @@ final class JobDetailViewModelTests {
         #expect(detail.editor.spellingLanguage == nil)
     }
 
+    @Test func thePlayheadWhilePlayingDoesNotReachAFrameEarly() {
+        let detail = makeViewModel()
+        let justBefore = 0.1 - 0.000_02
+        #expect(detail.playheadTime(playingAt: justBefore) == AudioTime(samples: 1_599))
+        #expect(detail.playheadTime(playingAt: -1) == .zero)
+    }
+
+    @Test func aFrameSeekIsAlmostHalfASampleInAndReadsBackAsItsTime() {
+        let detail = makeViewModel()
+        for sample in Array(0..<10_000) + Array(100_000_000..<100_010_000) {
+            let target = detail.seekTarget(for: AudioTime(samples: sample))
+            #expect(target == CMTime(value: CMTimeValue(sample) * 1_000 + 499, timescale: 16_000_000))
+            #expect(AudioTime(seconds: target.seconds) == AudioTime(samples: sample))
+        }
+    }
+
     @Test func showingNothingClearsTheEditor() {
         let detail = makeViewModel()
         detail.show(Self.editingJob(lines: []))
@@ -200,5 +217,38 @@ final class JobDetailViewModelTests {
         #expect(detail.editor.lines.isEmpty)
         #expect(!detail.editor.isEditable)
         #expect(detail.subtitlesPlaceholder == nil)
+    }
+
+    @Test func stepsThroughAVariableFrameRateVideosOwnFrames() async throws {
+        let video = TestVideoFile()
+        // Frames held for 100, 40, 40, 300 and 100 ms; a keyframe every third.
+        try await video.write(frameMilliseconds: [0, 100, 140, 180, 480, 580], keyframeInterval: 3)
+        let detail = makeViewModel()
+        #expect(detail.frameNumber(at: .zero) == nil)
+        #expect(detail.frameTime(.nextFrame, from: .zero) == nil)
+        detail.show(Self.editingJob(mediaURL: video.url))
+        let deadline = ContinuousClock.now + .seconds(10)
+        while detail.videoFrames.frames == nil {
+            try #require(ContinuousClock.now < deadline, "the frames were never read")
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let ms = { AudioTime(milliseconds: $0) }
+
+        #expect(detail.frameNumber(at: ms(479)) == 3)
+        #expect(detail.frameTime(.nextFrame, from: ms(180)) == ms(480))
+        #expect(detail.frameTime(.previousFrame, from: ms(480)) == ms(180))
+        // From the middle of a held frame, not merely back to its start.
+        #expect(detail.frameTime(.previousFrame, from: ms(300)) == ms(140))
+        #expect(detail.frameTime(.previousFrame, from: .zero) == nil)
+        #expect(detail.frameTime(.nextFrame, from: ms(580)) == nil)
+
+        #expect(detail.frameTime(.nextKeyframe, from: .zero) == ms(180))
+        #expect(detail.frameTime(.nextKeyframe, from: ms(180)) == nil)
+        #expect(detail.frameTime(.previousKeyframe, from: ms(480)) == ms(180))
+        #expect(detail.frameTime(.previousKeyframe, from: ms(180)) == .zero)
+        #expect(detail.frameTime(.previousKeyframe, from: .zero) == nil)
+
+        #expect(detail.frameDescription(at: ms(180)) == "Frame 3 (Keyframe)")
+        #expect(detail.frameDescription(at: ms(480)) == "Frame 4")
     }
 }
