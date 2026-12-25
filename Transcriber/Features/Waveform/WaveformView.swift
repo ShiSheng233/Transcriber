@@ -545,7 +545,8 @@ final class WaveformView: NSView {
 
     private func draftTime(at point: NSPoint, excluding index: Int, event: NSEvent) -> AudioTime {
         let time = waveform.time(atX: Double(point.x))
-        return event.modifierFlags.contains(.option) ? time : snapTarget(near: time, excluding: index) ?? time
+        let target = event.modifierFlags.contains(.option) ? time : snapTarget(near: time, excluding: index) ?? time
+        return waveform.clampedDraftTime(target)
     }
 
     private func showContextMenu(with event: NSEvent, at point: NSPoint) {

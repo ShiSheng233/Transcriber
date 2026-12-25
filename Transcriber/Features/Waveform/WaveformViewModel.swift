@@ -162,6 +162,12 @@ final class WaveformViewModel {
         visibleStart + AudioTime(seconds: x / pointsPerSecond)
     }
 
+    func clampedDraftTime(_ time: AudioTime) -> AudioTime {
+        let nonnegative = max(time, .zero)
+        let end = duration
+        return end > .zero ? min(nonnegative, end) : nonnegative
+    }
+
     func x(of time: AudioTime) -> Double {
         (time - visibleStart).seconds * pointsPerSecond
     }
