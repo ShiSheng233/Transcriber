@@ -28,10 +28,7 @@ public enum SubtitleParser {
         guard fileExtensions.contains(fileExtension) else {
             throw SubtitleParserError.unsupportedFormat(fileExtension)
         }
-        let data = try Data(contentsOf: url)
-        guard let text = String(data: data, encoding: encoding(of: data)) else {
-            throw SubtitleParserError.unreadable
-        }
+        let text = try readText(fileAt: url)
         // Reject oversized files as a whole so saving cannot silently drop a cue.
         let cues = try parse(text) { try timing($0, limit: .maximumSubtitleTime) }
         guard !cues.isEmpty else {
@@ -40,10 +37,20 @@ public enum SubtitleParser {
         return cues
     }
 
+    public static func readText(fileAt url: URL) throws -> String {
+        let data = try Data(contentsOf: url)
+        guard let text = String(data: data, encoding: encoding(of: data)) else {
+            throw SubtitleParserError.unreadable
+        }
+        return text
+    }
+
     private static func encoding(of data: Data) -> String.Encoding {
         if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]) {
             return .utf16
         }
+        if data.starts(with: "W\0E\0B\0V\0T\0T\0".utf8) { return .utf16LittleEndian }
+        if data.starts(with: "\0W\0E\0B\0V\0T\0T".utf8) { return .utf16BigEndian }
         // Without a BOM, UTF-16 containing ASCII can decode as UTF-8 with
         // embedded NULs. The low bytes of --> identify the byte order.
         if let arrow = data.range(of: Data("-\0-\0>".utf8)) {
@@ -59,23 +66,26 @@ public enum SubtitleParser {
         parse(text) { try? timing($0, limit: AudioTime(samples: .max)) }
     }
 
-    private static func parse(_ text: String, timing: (String) throws -> (AudioTime, AudioTime)?) rethrows -> [TimedText] {
-        let lines = text.drop(while: { $0 == "\u{FEFF}" })
+    static func webVTTDocument(in text: String) -> WebVTTDocument? {
+        WebVTTDocument(lines: lines(in: text)) { try? timing($0, limit: AudioTime(samples: .max)) }
+    }
+
+    private static func lines(in text: String) -> [String] {
+        text.drop(while: { $0 == "\u{FEFF}" })
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
             .components(separatedBy: "\n")
-        let isWebVTT = lines.first?.hasPrefix("WEBVTT") == true
+    }
+
+    private static func parse(_ text: String, timing: (String) throws -> (AudioTime, AudioTime)?) rethrows -> [TimedText] {
+        let lines = lines(in: text)
+        if let document = try WebVTTDocument(lines: lines, timing: timing) {
+            return document.cues.map(\.segment).sorted { $0.start < $1.start }
+        }
         var cues: [TimedText] = []
         var index = 0
         while index < lines.count {
             let line = lines[index]
-            if isWebVTT, line == "NOTE" || line.hasPrefix("NOTE ") || line.hasPrefix("NOTE\t") {
-                // A commented-out cue can itself contain a timing line.
-                while index < lines.count, !lines[index].trimmingCharacters(in: .whitespaces).isEmpty {
-                    index += 1
-                }
-                continue
-            }
             guard let (start, end) = try timing(line) else {
                 index += 1
                 continue

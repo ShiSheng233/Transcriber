@@ -168,9 +168,38 @@ struct QueueRecoveryTests {
         #expect(secondURLs.map(\.lastPathComponent) == ["a (3).srt", "a (3).vtt"])
     }
 
-    /// Kept for the whole run, the names made a file added again while
-    /// others were still processed come out as "movie.English (2).srt".
-    @Test func aRemovedJobGivesItsFileNamesBack() async throws {
+    @Test func exportUsesANumberedFileAndSaveOnlyRewritesTheJobsOutput() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = try file("movie.srt")
+        let existing = try file("movie.English.srt")
+        let existingContents = try Data(contentsOf: existing)
+        let queue = JobQueue(makeChatClient: { _, _ in StubChat(fails: false) })
+        await queue.addSubtitleTranslations([(source, nil)])
+        await queue.start(configuration: configuration)
+        let job = try #require(try await idle(queue).jobs.first)
+        let output = try #require(job.outputURLs.first)
+        #expect(output.lastPathComponent == "movie.English (2).srt")
+        #expect(try SubtitleParser.parse(fileAt: output).map(\.text) == ["EN: disk"])
+        await queue.replaceSegments(of: job.id, with: edited)
+        #expect(try await queue.saveSubtitles(of: job.id) == [output])
+        #expect(try SubtitleParser.parse(fileAt: output) == edited)
+        #expect(try Data(contentsOf: existing) == existingContents)
+    }
+
+    @Test func exportRejectsAFileCreatedAfterSelectingDestinations() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = try file("movie.wav")
+        let settings = OutputSettings(formats: [.srt], directory: nil)
+        let urls = SubtitleFileWriter.destinations(for: source, settings: settings, nameSuffix: "", reserved: [])
+        let existing = try file("movie.srt")
+        let existingContents = try Data(contentsOf: existing)
+        #expect(throws: CocoaError.self) {
+            try SubtitleFileWriter.export(edited, originals: [], to: urls)
+        }
+        #expect(try Data(contentsOf: existing) == existingContents)
+    }
+
+    @Test func removingAJobReleasesItsReservationButDoesNotOverwriteItsFiles() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let queue = JobQueue(makeChatClient: { _, _ in StubChat(fails: false) })
         let source = try file("movie.srt")
@@ -183,7 +212,7 @@ struct QueueRecoveryTests {
         #expect(await queue.reservedPaths.isEmpty)
         await queue.addSubtitleTranslations([(source, nil)])
         await queue.start(configuration: configuration)
-        #expect(try await idle(queue).jobs.first?.outputURLs == job.outputURLs)
+        #expect(try await idle(queue).jobs.first?.outputURLs.map(\.lastPathComponent) == ["movie.English (2).srt"])
     }
 
     @Test func translationsProtectOpenFilesAndOtherJobsInASharedOutputDirectory() async throws {
@@ -220,6 +249,53 @@ struct QueueRecoveryTests {
         let urls = try await queue.saveSubtitles(of: failed.id)
         #expect(try SubtitleParser.parse(fileAt: urls[0]) == failed.segments)
         #expect(try await snapshot(queue).first?.status == .completed)
+    }
+
+    @Test(arguments: [String.Encoding.utf8, .utf16, .utf16BigEndian, .utf16LittleEndian])
+    func savingAnEditedVTTKeepsItsMetadataInPlace(_ encoding: String.Encoding) async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = try file("movie.vtt")
+        let existing = """
+            WEBVTT - Hand edited
+            Kind: captions
+
+            STYLE
+            ::cue { color: lime }
+
+            REGION
+            id:scene
+
+            cue-1
+            00:00.000 --> 00:01.000\tregion:scene align:start
+            disk
+
+            NOTE keep this draft
+            00:01.000 --> 00:02.000
+            draft
+            """
+        try #require(existing.data(using: encoding)).write(to: url)
+        let queue = JobQueue()
+        let id = try #require(await queue.openSubtitles([(url, nil)]).first)
+        await queue.replaceSegments(of: id, with: edited)
+        #expect(try await queue.saveSubtitles(of: id) == [url])
+        #expect(try SubtitleParser.parse(fileAt: url) == edited)
+        let saved = try String(contentsOf: url, encoding: .utf8)
+        #expect(saved == existing
+            .replacingOccurrences(of: "00:00.000 --> 00:01.000", with: "00:00:00.000 --> 00:00:01.000")
+            .replacingOccurrences(of: "\ndisk\n", with: "\nedited\n") + "\n\n")
+    }
+
+    @Test func savingAnUnreadableVTTFailsWithoutReplacingIt() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = try file("movie.vtt")
+        try "WEBVTT\n\n00:00.000 --> 00:01.000\ndisk\n".write(to: url, atomically: true, encoding: .utf8)
+        let queue = JobQueue()
+        let id = try #require(await queue.openSubtitles([(url, nil)]).first)
+        await queue.replaceSegments(of: id, with: edited)
+        let unreadable = Data([0xFF, 0xFF, 0xFF])
+        try unreadable.write(to: url)
+        await #expect(throws: SubtitleParserError.unreadable) { try await queue.saveSubtitles(of: id) }
+        #expect(try Data(contentsOf: url) == unreadable)
     }
 
     @Test func keyReadFailureIsReportedBeforeSendingSubtitles() async throws {

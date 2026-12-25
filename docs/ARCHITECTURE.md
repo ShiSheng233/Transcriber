@@ -298,7 +298,7 @@ queued → loadingModel → decodingAudio → detectingSpeech → transcribing(p
 
 **检查器**（右侧面板，View › Toggle Inspector ⌥⌘I，`JobInspectorViewController`）：所选文件的状态、进度、模型和写出的文件，主按钮是当前该做的下一步（Start / Cancel / Try Again / Save / Translate / Show in Finder，由 `JobInspectorContent` 从任务推出），下面是对所选行的重新识别、重翻和校对，发的是菜单的同一个 action。没选文件时显示整个队列。
 
-**失败与重试**：预览上方的横幅（`JobIssueBanner`）显示失败原因或被跳过的 LLM 步骤。失败或取消的任务可用 Try Again 重跑（`JobQueueViewModel.retry`）；字幕已生成但写文件失败时改为 Save Again，不重复识别。移除有未保存编辑的文件会先询问。输出文件名不会占用列表中其他任务读写的文件，必要时写成“名字 (2)”。
+**失败与重试**：预览上方的横幅（`JobIssueBanner`）显示失败原因或被跳过的 LLM 步骤。失败或取消的任务可用 Try Again 重跑（`JobQueueViewModel.retry`）；字幕已生成但写文件失败时改为 Save Again，不重复识别。移除有未保存编辑的文件会先询问。导出和重新转写（Transcribe Again）不覆盖磁盘上已有的字幕，也不占用其他任务预留的路径；遇到同名文件时，所有输出格式统一使用带编号的名字（如“名字 (2)”）。编辑器的 Save Subtitles 仍写回正在编辑的字幕文件；保存 WebVTT 时保留文件头、注释、样式、区域和保留下来的字幕条目的标识与设置。
 
 **编辑器命令**：Retranscribe Selected Lines（⌥⌘R）重新识别选中行覆盖的时间段（前后各多解码 1 s 作上下文，保留中点落在该段内的新字幕并裁到段内），替换这些行；这个文件走过 LLM 且 LLM 开着时，新行再送去翻译。Retranslate Selected Lines（⇧⌘R）与 Proofread Selected Lines（⇧⌘P）见 §10 Phase 3。队列里右键 › Recognition Model 给等待中的文件换模型；已结束的文件变为 Transcribe Again With，换模型重新识别（有未保存的编辑时不可用）。
 

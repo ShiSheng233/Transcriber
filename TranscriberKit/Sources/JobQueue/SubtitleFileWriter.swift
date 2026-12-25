@@ -14,11 +14,10 @@ public struct OutputSettings: Hashable, Sendable, Codable {
     }
 }
 
-/// Writes `<source name><suffix>.<format>` files, replacing existing ones.
+/// Exports new subtitle files or saves edits to a job's existing files.
 enum SubtitleFileWriter {
     /// Reserve a whole set together so all formats for a job use the same stem.
-    /// A normal re-export replaces existing files. Never overwrite another job's
-    /// files or an existing file when choosing an alternate name automatically.
+    /// Use a numbered stem if any destination is on disk or reserved by a job.
     static func destinations(for sourceURL: URL, settings: OutputSettings, nameSuffix: String,
                              reserved: Set<String>) -> [URL] {
         let directory = settings.directory ?? sourceURL.deletingLastPathComponent()
@@ -28,7 +27,7 @@ enum SubtitleFileWriter {
             let name = number == 1 ? stem : "\(stem) (\(number))"
             let urls = settings.formats.map { directory.appendingPathComponent("\(name).\($0.fileExtension)") }
             let keys = urls.map(pathKey)
-            if reserved.isDisjoint(with: keys), number == 1 || !urls.contains(where: { FileManager.default.fileExists(atPath: $0.path) }) {
+            if reserved.isDisjoint(with: keys), !urls.contains(where: { FileManager.default.fileExists(atPath: $0.path) }) {
                 return urls
             }
             number += 1
@@ -43,18 +42,30 @@ enum SubtitleFileWriter {
         if let directory = urls.first?.deletingLastPathComponent() {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }
-        try rewrite(segments, originals: originals, to: urls)
+        for url in urls {
+            guard let format = format(of: url) else { continue }
+            let text = SubtitleRenderer.render(segments, as: format, originals: originals)
+            try Data(text.utf8).write(to: url, options: .withoutOverwriting)
+        }
     }
 
     /// Renders `segments` again into files written earlier, each in the
     /// format its extension names.
     static func rewrite(_ segments: [TimedText], originals: [String?] = [], to urls: [URL]) throws {
         for url in urls {
-            guard let format = SubtitleFormat.allCases.first(where: { $0.fileExtension == url.pathExtension.lowercased() }) else {
-                continue
+            guard let format = format(of: url) else { continue }
+            let existingVTT = if format == .vtt, FileManager.default.fileExists(atPath: url.path) {
+                try SubtitleParser.readText(fileAt: url)
+            } else {
+                nil as String?
             }
-            try SubtitleRenderer.render(segments, as: format, originals: originals).write(to: url, atomically: true, encoding: .utf8)
+            let text = SubtitleRenderer.render(segments, as: format, originals: originals, preserving: existingVTT)
+            try text.write(to: url, atomically: true, encoding: .utf8)
         }
+    }
+
+    private static func format(of url: URL) -> SubtitleFormat? {
+        SubtitleFormat.allCases.first { $0.fileExtension == url.pathExtension.lowercased() }
     }
 
     /// Text usable in a file name ("简体中文" stays, "/" and ":" go).
