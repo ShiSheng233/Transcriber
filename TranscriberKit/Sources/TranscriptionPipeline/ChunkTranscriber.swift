@@ -55,7 +55,10 @@ struct ChunkTranscriber: Sendable {
                 result.segments += decoded.compactMap { segment in
                     let start = timeline.originalTime(segment.start, isEnd: false)
                     let end = timeline.originalTime(segment.end, isEnd: true)
-                    return Self.collected(start: start, end: end, text: segment.text, in: chunk)
+                    return Self.collected(
+                        start: start, end: end, text: segment.text, in: chunk,
+                        limitedTo: decodesSpansSeparately ? speech.first : nil
+                    )
                         .map { line in
                             var line = line
                             line.confidence = segment.confidence(settings: decodingSettings)
@@ -101,11 +104,17 @@ struct ChunkTranscriber: Sendable {
 
     /// infer.py `_transcribe_smart_chunks`: `chunk_offset_ms + int(round(t * 1000))`,
     /// dropped when it starts at or after the chunk end, clipped to the chunk end.
-    private static func collected(start: Double, end: Double, text: String, in chunk: AudioChunk) -> TimedText? {
-        let chunkEnd = chunk.endBoundary
-        let segmentStart = chunk.startOffset + Self.milliseconds(start)
-        let segmentEnd = min(chunk.startOffset + Self.milliseconds(end), chunkEnd)
-        guard segmentStart < chunkEnd, segmentEnd > segmentStart else {
+    static func collected(
+        start: Double, end: Double, text: String, in chunk: AudioChunk, limitedTo span: SpeechSpan?
+    ) -> TimedText? {
+        let offset = chunk.startOffset
+        var segmentStart = offset + Self.milliseconds(start)
+        var segmentEnd = min(offset + Self.milliseconds(end), chunk.endBoundary)
+        if let span {
+            segmentStart = max(segmentStart, offset + span.start)
+            segmentEnd = min(segmentEnd, offset + span.end)
+        }
+        guard segmentEnd > segmentStart else {
             return nil
         }
         return TimedText(start: segmentStart, end: segmentEnd, text: text.pythonStripped)

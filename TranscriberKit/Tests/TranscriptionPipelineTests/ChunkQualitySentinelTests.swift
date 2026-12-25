@@ -16,6 +16,16 @@ struct ChunkQualitySentinelTests {
         #expect(ChunkTranscriber.retrySpeechGroups([short, exact, clipped], sampleCount: 121) == [[exact]])
     }
 
+    @Test func retryCuesAreClippedToTheirOwnSpeechSpan() {
+        let first = SpeechSpan(start: AudioTime(seconds: 1), end: AudioTime(seconds: 3))
+        let later = SpeechSpan(start: AudioTime(seconds: 4), end: AudioTime(seconds: 5))
+        #expect(ChunkTranscriber.collected(start: 0.95, end: 6, text: "先", in: Self.chunk, limitedTo: first)
+            == cue(start: 3, end: 5, text: "先"))
+        #expect(ChunkTranscriber.collected(start: 4, end: 5, text: "次", in: Self.chunk, limitedTo: later)
+            == cue(start: 6, end: 7, text: "次"))
+        #expect(ChunkTranscriber.collected(start: 4, end: 5, text: "外", in: Self.chunk, limitedTo: first) == nil)
+    }
+
     @Test func missingTextIncludesEmptyAndWhitespaceOnlyOutput() {
         for segments in [[], [cue(end: 15, text: " \t　\n")]] {
             let assessment = assess(segments)
