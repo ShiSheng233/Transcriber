@@ -25,7 +25,7 @@ final class AudioResampler {
     private let maximumSamples: Int?
     private var context: OpaquePointer?
     private var inputFormat: InputFormat?
-    private var lastOutputTimestamp: Int64?
+    private var hasTimestamp = false
     private var pendingTrimUpperBound: Int64 = 0
     private var totalGapSamples: Int64 = 0
     private var resampledInt16: [Int16] = []
@@ -53,7 +53,7 @@ final class AudioResampler {
             try flush(into: &output)
             try configure(for: frame)
             inputFormat = format
-            lastOutputTimestamp = nil
+            hasTimestamp = false
             pendingTrimUpperBound = 0
         }
         let timestamp = frame.pointee.best_effort_timestamp
@@ -79,11 +79,7 @@ final class AudioResampler {
 
         let bufferedBefore = swr_get_delay(context, clockRate)
         let outputTimestamp = swr_next_pts(context, Self.noTimestamp)
-        if let lastOutputTimestamp {
-            // FFmpeg does not advance its output clock until pending trims are complete.
-            if outputTimestamp != lastOutputTimestamp {
-                pendingTrimUpperBound = 0
-            }
+        if hasTimestamp {
             let delta = pts - bufferedBefore - outputTimestamp
             let inputGapLimit = min(
                 Self.maximumGapSeconds * inputRate,
@@ -101,13 +97,22 @@ final class AudioResampler {
             }
             pendingTrimUpperBound = max(pendingTrimUpperBound, -delta / inputRate)
         }
-        lastOutputTimestamp = swr_next_pts(context, pts)
+        _ = swr_next_pts(context, pts)
+        hasTimestamp = true
 
-        let injected = swr_get_delay(context, clockRate) - bufferedBefore
-        if injected > 0 {
-            totalGapSamples += (injected + inputRate - 1) / inputRate
+        let delayChange = swr_get_delay(context, clockRate) - bufferedBefore
+        if delayChange < 0 {
+            accountForTrimmedSamples(-delayChange, inputRate: inputRate)
+        } else if delayChange > 0 {
+            totalGapSamples += (delayChange + inputRate - 1) / inputRate
             guard totalGapSamples <= Self.maximumTotalGapSamples else { throw MediaDecodingError.unsafeAudioTimestamp }
         }
+    }
+
+    private func accountForTrimmedSamples(_ consumedTicks: Int64, inputRate: Int64) {
+        // FFmpeg rounds each delay reading to clock ticks, so round back to whole output samples.
+        let trimmed = av_rescale(max(consumedTicks, 0), 1, inputRate)
+        pendingTrimUpperBound = max(pendingTrimUpperBound - trimmed, 0)
     }
 
     /// Emits the samples still buffered inside the converter.
@@ -159,12 +164,24 @@ final class AudioResampler {
             if resampledInt16.count < Int(capacity) {
                 resampledInt16.append(contentsOf: repeatElement(0, count: Int(capacity) - resampledInt16.count))
             }
+            let tracksTrim = pendingTrimUpperBound > 0
+            let inputRate = Int64(inputFormat?.sampleRate ?? 0)
+            let clockRate = inputRate * Int64(Self.outputSampleRate)
+            let bufferedBefore = tracksTrim ? swr_get_delay(context, clockRate) : 0
             let produced = resampledInt16.withUnsafeMutableBytes { buffer in
                 var plane = buffer.baseAddress?.assumingMemoryBound(to: UInt8.self)
                 return swr_convert(context, &plane, capacity, input, inputSampleCount)
             }
             guard produced >= 0 else {
                 throw MediaDecodingError.decodingFailed(FFmpegError(code: produced))
+            }
+            if produced > 0 {
+                pendingTrimUpperBound = 0
+            } else if tracksTrim {
+                // Input neither emitted nor still buffered was consumed by FFmpeg's pending trim.
+                let consumed = bufferedBefore + Int64(inputSampleCount) * Int64(Self.outputSampleRate)
+                    - swr_get_delay(context, clockRate)
+                accountForTrimmedSamples(consumed, inputRate: inputRate)
             }
             if let maximumSamples, Int(produced) > maximumSamples - output.count {
                 throw SampleLimitExceeded.exceeded

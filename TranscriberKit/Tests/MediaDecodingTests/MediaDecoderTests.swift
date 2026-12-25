@@ -118,6 +118,27 @@ struct MediaDecoderTests {
         }
     }
 
+    @Test func trimsAnOverlapAcrossFramesWithoutChargingForSilence() throws {
+        try withSilentFrame { frame in
+            let frameSamples = Int(frame.pointee.nb_samples)
+            let resampler = AudioResampler(followsTimestamps: true, maximumSamples: 2 * frameSamples)
+            let timeBase = AVRational(num: 1, den: frame.pointee.sample_rate)
+            var samples: [Float] = []
+            frame.pointee.best_effort_timestamp = 4 * Int64(frameSamples)
+            try resampler.resample(frame, timeBase: timeBase, into: &samples)
+            #expect(samples.count == frameSamples)
+            for index in 0..<5 {
+                frame.pointee.best_effort_timestamp = Int64(index * frameSamples)
+                try resampler.resample(frame, timeBase: timeBase, into: &samples)
+                #expect(samples.count == frameSamples)
+            }
+            frame.pointee.best_effort_timestamp = 5 * Int64(frameSamples)
+            try resampler.resample(frame, timeBase: timeBase, into: &samples)
+            try resampler.flush(into: &samples)
+            #expect(samples.count == 2 * frameSamples)
+        }
+    }
+
     private func withSilentFrame(_ body: (UnsafeMutablePointer<AVFrame>) throws -> Void) throws {
         var allocatedFrame = av_frame_alloc()
         defer { av_frame_free(&allocatedFrame) }
