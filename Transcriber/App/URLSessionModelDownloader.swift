@@ -39,7 +39,8 @@ actor URLSessionModelDownloader: ModelDownloading {
         for file in model.files {
             try Task.checkCancellation()
             let destination = directory.appending(path: file.path)
-            if !Self.isFile(destination) {
+            let existing = Self.isFile(destination)
+            if try !existing || !Self.matchesChecksum(destination, file: file) {
                 try manager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
                 let previousBytes = completed
                 let partial = destination.appendingPathExtension("\(UUID().uuidString).partial")
@@ -50,7 +51,11 @@ actor URLSessionModelDownloader: ModelDownloading {
                 try Task.checkCancellation()
                 try Self.verify(partial, file: file)
                 try Task.checkCancellation()
-                try manager.moveItem(at: partial, to: destination)
+                if existing {
+                    _ = try manager.replaceItemAt(destination, withItemAt: partial)
+                } else {
+                    try manager.moveItem(at: partial, to: destination)
+                }
             }
             completed += file.bytes
             progress(ModelDownloadProgress(downloadedBytes: completed, totalBytes: total))
@@ -71,6 +76,12 @@ actor URLSessionModelDownloader: ModelDownloading {
     }
 
     nonisolated private static func verify(_ url: URL, file: DownloadableModel.File) throws {
+        guard try matchesChecksum(url, file: file) else {
+            throw InstallError.invalidFile(URL(filePath: file.path).lastPathComponent)
+        }
+    }
+
+    nonisolated private static func matchesChecksum(_ url: URL, file: DownloadableModel.File) throws -> Bool {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hash = SHA256()
@@ -79,9 +90,7 @@ actor URLSessionModelDownloader: ModelDownloading {
             hash.update(data: data)
         }
         let digest = hash.finalize().map { String(format: "%02x", $0) }.joined()
-        guard digest == file.sha256 else {
-            throw InstallError.invalidFile(URL(filePath: file.path).lastPathComponent)
-        }
+        return digest == file.sha256
     }
 
     nonisolated private static func download(
