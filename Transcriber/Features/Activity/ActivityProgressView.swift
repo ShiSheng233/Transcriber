@@ -1,10 +1,9 @@
 import AppKit
 
-/// What is running now, above the log: the step and file, how far it is and
+/// What is running now, above the log: the step, how far it is and
 /// about how long it still takes. The window hides it when nothing runs.
 final class ActivityProgressView: NSView {
     private let stepLabel = NSTextField(labelWithString: "")
-    private let fileLabel = NSTextField(labelWithString: "")
     private let detailLabel = NSTextField(labelWithString: "")
     private let progressBar = NSProgressIndicator()
 
@@ -12,10 +11,6 @@ final class ActivityProgressView: NSView {
         super.init(frame: frame)
         stepLabel.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
         stepLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        fileLabel.textColor = .secondaryLabelColor
-        fileLabel.lineBreakMode = .byTruncatingMiddle
-        fileLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        fileLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         detailLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
         detailLabel.textColor = .secondaryLabelColor
         detailLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -25,7 +20,7 @@ final class ActivityProgressView: NSView {
         progressBar.maxValue = 1
         progressBar.setAccessibilityLabel(String(localized: "Progress"))
 
-        let labels = NSStackView(views: [stepLabel, fileLabel, detailLabel])
+        let labels = NSStackView(views: [stepLabel, NSView(), detailLabel])
         labels.spacing = 8
         labels.distribution = .fill
         labels.alignment = .firstBaseline
@@ -54,10 +49,8 @@ final class ActivityProgressView: NSView {
         fatalError("ActivityProgressView is created in code")
     }
 
-    func show(step: String, file: String, detail: String, fraction: Double?) {
+    func show(step: String, detail: String, fraction: Double?) {
         stepLabel.stringValue = step
-        fileLabel.stringValue = file
-        fileLabel.toolTip = file
         detailLabel.stringValue = detail
         if let fraction {
             progressBar.stopAnimation(nil)

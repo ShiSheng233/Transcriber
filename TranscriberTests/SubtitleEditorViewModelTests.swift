@@ -14,6 +14,12 @@ struct SubtitleEditorViewModelTests {
         #expect(editor.rows.count == 1)
     }
 
+    @Test func confidenceSummaryListsTheModelsNumbers() {
+        let editor = TestLines.editor([TestLines.line(0, 1_000, "a", isDoubtful: false), TestLines.line(2_000, 3_000, "b", isDoubtful: true)])
+        let numbers = "avg log prob -0.50, no speech 0.10, compression 1.50"
+        #expect(editor.rows.map(\.confidenceSummary) == [numbers, "Doubtful: the model's checks failed (\(numbers))"])
+    }
+
     @Test func typingIntoOneLineIsOneUndoStep() {
         let editor = TestLines.editor(undoManager: undoManager)
         editor.select([0])

@@ -288,7 +288,7 @@ queued → loadingModel → decodingAudio → detectingSpeech → transcribing(p
 
 `JobStatus` 是 enum，ViewModel 把它映射为行标题、进度与按钮可用性。
 
-**活动日志**：`JobQueue.logs()` 先重放历史再推送新条目（模型载入的引擎/权重/大小/耗时、音频时长、VAD 语音段、每个 chunk、合并、速度、LLM 批次、写出的文件、失败）。管线进度按顺序处理完才继续，日志不会乱序。App 侧边栏底部是状态栏（转圈、最新一步、队列位置、日志按钮），Window ▸ Activity（⌥⌘L）显示完整日志：顶部是正在进行的步骤和进度，下面按文件分组列出条目；工具栏可切换范围（All / Steps / Issues）、搜索、复制和清空。滚到底部时跟随新条目，向上翻看时停住，用 Latest 按钮回到最新。
+**活动日志**：`JobQueue.logs()` 先重放历史再推送新条目（模型载入的引擎/权重/大小/耗时、音频时长、VAD 语音段、每个 chunk、合并、速度、LLM 批次、写出的文件、失败）。管线进度按顺序处理完才继续，日志不会乱序。App 侧边栏底部是状态栏（正在进行的步骤和进度、队列位置、日志按钮；空闲时只显示列表和横幅没有显示的最后一步警告或错误，否则留空），Window ▸ Activity（⌥⌘L）显示完整日志：顶部是正在进行的步骤和进度，下面按文件分组列出条目；工具栏可切换范围（All / Steps / Issues）、搜索、复制和清空。滚到底部时跟随新条目，向上翻看时停住，用 Latest 按钮回到最新。
 
 **两条线**：识别一次只跑一个文件（已经占满 GPU）；识别完、需要 LLM 的文件交给另一条线，LLM 步骤按顺序一次一个，与下一个文件的识别同时进行。还有文件等着识别时模型保持加载，没有了才卸载（下一个文件约 0.5 s 重新加载）。编辑器里的“重新转写”与队列的识别共用同一把锁，不会同时抢 GPU。停止会把两条线上的任务都放回队列（LLM 已完成的批次在缓存里，重跑不再花钱）；取消只作用于那一个文件，无论它在哪条线上。
 
@@ -296,7 +296,7 @@ queued → loadingModel → decodingAudio → detectingSpeech → transcribing(p
 
 关闭主窗口会保留任务和未保存的编辑。点击 Dock 图标或选择 Window › Show Main Window 可重新打开，退出应用时才会提示保存；有文件正在处理时退出还会再确认一次。关闭主窗口会暂停播放。活动窗口默认显示全部条目。
 
-**检查器**（右侧面板，View › Toggle Inspector ⌥⌘I，`JobInspectorViewController`）：所选文件的状态、进度、模型和写出的文件，主按钮是当前该做的下一步（Start / Cancel / Try Again / Save / Translate / Show in Finder，由 `JobInspectorContent` 从任务推出），下面是对所选行的重新识别、重翻和校对，发的是菜单的同一个 action。没选文件时显示整个队列。
+**检查器**（右侧面板，View › Toggle Inspector ⌥⌘I，`JobInspectorViewController`）：所选文件的详情和写出的文件（同一屏上别处已显示的不再重复：文件名、状态和进度见侧边栏，模型与工具栏相同时不列），主按钮是当前该做的下一步（Start / Cancel / Try Again / Save / Show in Finder，由 `JobInspectorContent` 从任务推出），下面是对所选行的重新识别、重翻和校对，发的是菜单的同一个 action。没选文件时显示整个队列。
 
 **失败与重试**：预览上方的横幅（`JobIssueBanner`）显示失败原因或被跳过的 LLM 步骤。失败或取消的任务可用 Try Again 重跑（`JobQueueViewModel.retry`）；字幕已生成但写文件失败时改为 Save Again，不重复识别。移除有未保存编辑的文件会先询问。输出文件名不会占用列表中其他任务读写的文件，必要时写成“名字 (2)”。
 
@@ -332,7 +332,7 @@ Transcriber/
 ├─ Features/
 │   ├─ JobQueue/       JobQueueViewController, JobQueueViewModel, JobRowView
 │   ├─ JobDetail/      JobDetailViewController, JobDetailViewModel（播放器 + 字幕列表同步高亮）, VideoFramesViewModel（视频帧与关键帧）
-│   ├─ JobInspector/   JobInspectorViewController, JobInspectorContent（右侧检查器：状态与下一步操作）
+│   ├─ JobInspector/   JobInspectorViewController, JobInspectorContent（右侧检查器：详情与下一步操作）
 │   ├─ Activity/       ActivityWindowController, ActivityViewModel（活动日志窗口与侧边栏状态栏）
 │   ├─ SubtitleEditor/ 编辑面板：操作栏、编辑框、网格、菜单定义、Shift Times / Adjust Timing / Select Lines / 查找替换 / 拼写检查
 │   ├─ Waveform/       WaveformView, WaveformViewModel（调时间模式的波形）, SpectrogramRenderer, SpectrogramColormap（语谱图）

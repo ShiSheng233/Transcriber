@@ -44,6 +44,17 @@ final class JobQueueViewModelTests {
         }
     }
 
+    @Test func rowsRepeatNothingShownElsewhere() async throws {
+        viewModel.addFiles([try makeFile("a.srt")])
+        try await waitUntil { self.viewModel.selectedJob != nil }
+        #expect(viewModel.rows.map(\.shortStatus) == [""])
+
+        _ = await queue.addSubtitleTranslations([(try makeFile("b.srt"), nil)])
+        try await waitUntil { self.viewModel.rows.count == 2 }
+        #expect(viewModel.rows.last?.shortStatus == "Waiting")
+        #expect(viewModel.rows.last?.isRunning == false)
+    }
+
     @Test func noModelsStillOpensSubtitleFiles() async throws {
         let subtitle = try makeFile("a.srt")
         viewModel.addFiles([subtitle, try makeFile("b.wav")])

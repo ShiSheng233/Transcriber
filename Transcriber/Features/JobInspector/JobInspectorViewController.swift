@@ -1,8 +1,8 @@
 import AppKit
 import TranscriberCore
 
-/// The panel on the right: the selected file's status, the next step as its
-/// main button, the files it wrote, and commands for the selected lines.
+/// The panel on the right: the next step for the selected file as its
+/// main button, its details, the files it wrote, and commands for the selected lines.
 /// With no file selected, the queue as a whole. Line commands go up the
 /// responder chain like the menus', so they are enabled by the same rules.
 final class JobInspectorViewController: NSViewController {
@@ -19,9 +19,7 @@ final class JobInspectorViewController: NSViewController {
 
     private let iconView = NSImageView()
     private let nameLabel = NSTextField(wrappingLabelWithString: "")
-    private let statusIcon = NSImageView()
-    private let statusLabel = NSTextField(wrappingLabelWithString: "")
-    private let progressBar = NSProgressIndicator()
+    private lazy var header = NSStackView(views: [iconView, nameLabel])
     private lazy var nextButton = button("", #selector(nextStepPressed(_:)))
     private let modelPopUp = NSPopUpButton(frame: .zero, pullsDown: true)
     private let factsStack = NSStackView()
@@ -53,16 +51,6 @@ final class JobInspectorViewController: NSViewController {
         nameLabel.lineBreakMode = .byCharWrapping  // long file names have no spaces to break at
         nameLabel.isSelectable = false
         iconView.imageScaling = .scaleProportionallyUpOrDown
-        statusIcon.symbolConfiguration = .init(pointSize: 12, weight: .medium)
-        statusIcon.setContentHuggingPriority(.required, for: .horizontal)
-        statusLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        statusLabel.textColor = .secondaryLabelColor
-        statusLabel.maximumNumberOfLines = 6
-        progressBar.style = .bar
-        progressBar.controlSize = .small
-        progressBar.minValue = 0
-        progressBar.maxValue = 1
-        progressBar.setAccessibilityLabel(String(localized: "Progress"))
         nextButton.controlSize = .large
         nextButton.bezelColor = .controlAccentColor
         modelPopUp.menu?.delegate = self
@@ -75,23 +63,17 @@ final class JobInspectorViewController: NSViewController {
             stack.spacing = 6
         }
 
-        let header = NSStackView(views: [iconView, nameLabel])
         header.spacing = 10
-        let status = NSStackView(views: [statusIcon, statusLabel])
-        status.spacing = 5
-        status.alignment = .firstBaseline
         let actions = section(nil, [nextButton, modelPopUp])
         actions.detachesHiddenViews = true
-        let views = [header, status, progressBar, actions, factsSection, filesSection, linesSection]
+        let views = [header, actions, factsSection, filesSection, linesSection]
         let stack = NSStackView(views: views)
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
-        stack.detachesHiddenViews = true
         for view in [actions, factsSection, filesSection] {
             stack.setCustomSpacing(20, after: view)
         }
-        stack.setCustomSpacing(14, after: progressBar)
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         // Scrolls when the window is lower than its content.
@@ -137,74 +119,31 @@ final class JobInspectorViewController: NSViewController {
     private func render(_ job: Job, row: JobQueueViewModel.Row) {
         let isEdited = queue.unsavedJobIDs.contains(job.id)
         let content = JobInspectorContent(
-            job: job, isEdited: isEdited, isQueueRunning: queue.isRunning, canRetry: queue.canRetry(jobID: job.id)
+            job: job, isEdited: isEdited, isQueueRunning: queue.isRunning, canRetry: queue.canRetry(jobID: job.id),
+            selectedModelID: queue.selectedModelID
         )
-        iconView.image = NSWorkspace.shared.icon(forFile: job.sourceURL.path)
-        nameLabel.stringValue = row.fileName
-        nameLabel.toolTip = job.sourceURL.path
-
-        let editorRequest: String? = if queue.retranscribingJobIDs.contains(job.id) {
-            String(localized: "Transcribing lines again…")
-        } else if queue.retranslatingJobIDs.contains(job.id) {
-            String(localized: "Asking the language model…")
-        } else {
-            nil
-        }
-        // The banner over the subtitles gives the reason.
-        statusLabel.stringValue = if let editorRequest {
-            editorRequest
-        } else if row.outcome == .failed {
-            String(localized: "Failed")
-        } else if isEdited, job.status == .completed {
-            String(localized: "Edited, not saved")
-        } else {
-            row.outcome == .warning ? String(localized: "Done with warning") : row.statusText
-        }
-        let symbol: (name: String, color: NSColor) = switch row.outcome {
-        case _ where editorRequest != nil: ("ellipsis.circle", .controlAccentColor)
-        case .failed: ("xmark.octagon.fill", .systemRed)
-        case .warning: ("exclamationmark.triangle.fill", .systemOrange)
-        case .done: isEdited ? ("pencil.circle.fill", .systemOrange) : ("checkmark.circle.fill", .systemGreen)
-        case .none: (row.canCancel && job.status != .queued ? "ellipsis.circle" : "clock", .secondaryLabelColor)
-        }
-        showStatusIcon(symbol.name, symbol.color)
-        // A request from the editor has no known progress.
-        showProgress(editorRequest != nil ? .unknown : (row.canCancel && job.status != .queued ? .fraction(row.fractionCompleted ?? 0) : .none))
-
+        header.isHidden = true  // the sidebar names the selected file
         renderNextStep(content.nextStep, of: job)
         modelPopUp.isHidden = queue.modelChange(for: job.id) == nil || job.status == .cancelled || row.outcome == .failed
         if !modelPopUp.isHidden { fillModelMenu() }
 
         renderFacts(content.facts)
-        renderFiles(job.outputURLs)
+        renderFiles(job.outputURLs.filter { $0.lastPathComponent != job.sourceURL.lastPathComponent })
         linesSection.isHidden = !editor.isEditable
         let count = editor.selection.count
-        linesTitle.stringValue = switch count {
-        case 0: String(localized: "Select lines to redo them")
-        case 1: String(localized: "1 Selected Line")
-        default: String(localized: "\(count) Selected Lines")
-        }
+        linesTitle.isHidden = count < 2  // the highlighted row, or the editor's hint, says it
+        linesTitle.stringValue = String(localized: "\(count) Selected Lines")
         for button in lineButtons {
             button.isEnabled = button.action.map(isCommandEnabled) ?? false
         }
     }
 
-    /// No file selected: how the whole queue stands.
+    /// No file selected: what the whole queue can do next.
     private func renderQueue() {
         let jobs = queue.jobs
+        header.isHidden = false
         iconView.image = NSImage(systemSymbolName: "tray.full", accessibilityDescription: nil)
         nameLabel.stringValue = String(localized: "Queue")
-        nameLabel.toolTip = nil
-        let waiting = jobs.count { $0.status == .queued }
-        let finished = jobs.count { $0.status == .completed }
-        let failed = queue.rows.count { $0.outcome == .failed }
-        statusLabel.stringValue = if jobs.isEmpty {
-            String(localized: "No files yet")
-        } else {
-            queue.isRunning ? String(localized: "Processing files…") : String(localized: "Nothing is running")
-        }
-        showStatusIcon(queue.isRunning ? "ellipsis.circle" : "clock", .secondaryLabelColor)
-        showProgress(.none)
         if queue.isRunning {
             showNextButton(String(localized: "Stop")) { [queue] in queue.stopQueue() }
         } else if queue.canStart {
@@ -213,39 +152,9 @@ final class JobInspectorViewController: NSViewController {
             nextButton.isHidden = true
         }
         modelPopUp.isHidden = true
-        renderFacts([
-            (String(localized: "Waiting"), waiting), (String(localized: "Done"), finished), (String(localized: "Failed"), failed),
-        ].filter { $0.1 > 0 }.map { JobInspectorContent.Fact(name: $0.0, value: $0.1.formatted()) })
+        renderFacts([])
         renderFiles([])
         linesSection.isHidden = true
-    }
-
-    private enum Progress {
-        case none
-        case unknown
-        case fraction(Double)
-    }
-
-    private func showProgress(_ progress: Progress) {
-        switch progress {
-        case .none:
-            progressBar.stopAnimation(nil)
-            progressBar.isHidden = true
-        case .unknown:
-            progressBar.isHidden = false
-            progressBar.isIndeterminate = true
-            progressBar.startAnimation(nil)
-        case .fraction(let fraction):
-            progressBar.stopAnimation(nil)
-            progressBar.isHidden = false
-            progressBar.isIndeterminate = false
-            progressBar.doubleValue = fraction
-        }
-    }
-
-    private func showStatusIcon(_ name: String, _ color: NSColor) {
-        statusIcon.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)  // the text says it
-        statusIcon.contentTintColor = color
     }
 
     private func renderNextStep(_ step: JobInspectorContent.NextStep?, of job: Job) {
@@ -254,7 +163,6 @@ final class JobInspectorViewController: NSViewController {
         case .cancel: showNextButton(String(localized: "Cancel"), isProminent: false) { [queue] in queue.cancel(jobID: job.id) }
         case .retry: showNextButton(String(localized: "Try Again")) { [queue] in queue.retry(jobID: job.id) }
         case .save: showNextButton(String(localized: "Save Subtitles")) { Self.send(#selector(SubtitleEditorCommands.saveSubtitles(_:))) }
-        case .translate: showNextButton(String(localized: "Translate")) { Self.send(#selector(SubtitleEditorCommands.translateSubtitles(_:))) }
         case .showSubtitles:
             showNextButton(String(localized: "Show in Finder"), isProminent: false) { NSWorkspace.shared.activateFileViewerSelecting(job.outputURLs) }
         case nil: nextButton.isHidden = true
