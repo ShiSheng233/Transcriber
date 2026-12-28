@@ -16,11 +16,18 @@ final class AudioResampler {
     private static let int16ToFloatScale: Float = 1 / 32_768
     /// `aresample`'s `async=1`: fill and trim only, never stretch.
     private static let fillAndTrimOnly = 1.0
+    private static let maximumGapSeconds: Int64 = 30
+    private static let maximumTotalGapSamples: Int64 = 5 * 60 * Int64(outputSampleRate)
+    private static let gapInputByteBudget: Int64 = 16 * 1_024 * 1_024
+    private static let maximumInternalSampleBytes = Int64(MemoryLayout<Double>.stride)
 
     private let followsTimestamps: Bool
-    let maximumSamples: Int?
+    private let maximumSamples: Int?
     private var context: OpaquePointer?
     private var inputFormat: InputFormat?
+    private var hasTimestamp = false
+    private var pendingTrimUpperBound: Int64 = 0
+    private var totalGapSamples: Int64 = 0
     private var resampledInt16: [Int16] = []
     private var resampledFloat: [Float] = []
 
@@ -46,20 +53,66 @@ final class AudioResampler {
             try flush(into: &output)
             try configure(for: frame)
             inputFormat = format
+            hasTimestamp = false
+            pendingTrimUpperBound = 0
         }
         let timestamp = frame.pointee.best_effort_timestamp
         if followsTimestamps, timestamp != Self.noTimestamp {
-            // aresample's conversion: swr counts time in 1 / (input rate × output rate) s.
-            let resamplerTimestamp = av_rescale(
-                timestamp,
-                Int64(timeBase.num) * Int64(Self.outputSampleRate) * Int64(frame.pointee.sample_rate),
-                Int64(timeBase.den)
-            )
-            // Injects silence or drops samples when the jump is large enough.
-            _ = swr_next_pts(context, resamplerTimestamp)
+            try followTimestamp(timestamp, timeBase: timeBase, format: format, outputCount: output.count)
         }
         let input = UnsafeRawPointer(frame.pointee.extended_data)?.assumingMemoryBound(to: UnsafePointer<UInt8>?.self)
         try convert(input: input, inputSampleCount: frame.pointee.nb_samples, into: &output)
+    }
+
+    private func followTimestamp(
+        _ timestamp: Int64, timeBase: AVRational, format: InputFormat, outputCount: Int
+    ) throws {
+        let inputRate = Int64(format.sampleRate)
+        let outputRate = Int64(Self.outputSampleRate)
+        let clockRate = inputRate * outputRate
+        let (numerator, overflow) = clockRate.multipliedReportingOverflow(by: Int64(timeBase.num))
+        guard !overflow else { throw MediaDecodingError.unsafeAudioTimestamp }
+        let pts = av_rescale(timestamp, numerator, Int64(timeBase.den))
+        // Leave room for FFmpeg's signed timestamp and delay arithmetic.
+        let clockLimit = Int64.max / 4
+        guard (-clockLimit...clockLimit).contains(pts) else { throw MediaDecodingError.unsafeAudioTimestamp }
+
+        let bufferedBefore = swr_get_delay(context, clockRate)
+        let outputTimestamp = swr_next_pts(context, Self.noTimestamp)
+        if hasTimestamp {
+            let delta = pts - bufferedBefore - outputTimestamp
+            let inputGapLimit = min(
+                Self.maximumGapSeconds * inputRate,
+                Self.gapInputByteBudget / (Int64(format.channelCount) * Self.maximumInternalSampleBytes)
+            )
+            // swr_next_pts adds the still-pending trim before deciding how much to inject.
+            let (maximumDelta, overflow) = delta.addingReportingOverflow(pendingTrimUpperBound * inputRate)
+            guard !overflow, maximumDelta <= inputGapLimit * outputRate,
+                  delta >= -Int64(Int32.max) * inputRate else {
+                throw MediaDecodingError.unsafeAudioTimestamp
+            }
+            let gapSamples = max(maximumDelta, 0) / inputRate
+            if let maximumSamples, gapSamples > maximumSamples - outputCount {
+                throw SampleLimitExceeded.exceeded
+            }
+            pendingTrimUpperBound = max(pendingTrimUpperBound, -delta / inputRate)
+        }
+        _ = swr_next_pts(context, pts)
+        hasTimestamp = true
+
+        let delayChange = swr_get_delay(context, clockRate) - bufferedBefore
+        if delayChange < 0 {
+            accountForTrimmedSamples(-delayChange, inputRate: inputRate)
+        } else if delayChange > 0 {
+            totalGapSamples += (delayChange + inputRate - 1) / inputRate
+            guard totalGapSamples <= Self.maximumTotalGapSamples else { throw MediaDecodingError.unsafeAudioTimestamp }
+        }
+    }
+
+    private func accountForTrimmedSamples(_ consumedTicks: Int64, inputRate: Int64) {
+        // FFmpeg rounds each delay reading to clock ticks, so round back to whole output samples.
+        let trimmed = av_rescale(max(consumedTicks, 0), 1, inputRate)
+        pendingTrimUpperBound = max(pendingTrimUpperBound - trimmed, 0)
     }
 
     /// Emits the samples still buffered inside the converter.
@@ -111,12 +164,24 @@ final class AudioResampler {
             if resampledInt16.count < Int(capacity) {
                 resampledInt16.append(contentsOf: repeatElement(0, count: Int(capacity) - resampledInt16.count))
             }
+            let tracksTrim = pendingTrimUpperBound > 0
+            let inputRate = Int64(inputFormat?.sampleRate ?? 0)
+            let clockRate = inputRate * Int64(Self.outputSampleRate)
+            let bufferedBefore = tracksTrim ? swr_get_delay(context, clockRate) : 0
             let produced = resampledInt16.withUnsafeMutableBytes { buffer in
                 var plane = buffer.baseAddress?.assumingMemoryBound(to: UInt8.self)
                 return swr_convert(context, &plane, capacity, input, inputSampleCount)
             }
             guard produced >= 0 else {
                 throw MediaDecodingError.decodingFailed(FFmpegError(code: produced))
+            }
+            if produced > 0 {
+                pendingTrimUpperBound = 0
+            } else if tracksTrim {
+                // Input neither emitted nor still buffered was consumed by FFmpeg's pending trim.
+                let consumed = bufferedBefore + Int64(inputSampleCount) * Int64(Self.outputSampleRate)
+                    - swr_get_delay(context, clockRate)
+                accountForTrimmedSamples(consumed, inputRate: inputRate)
             }
             if let maximumSamples, Int(produced) > maximumSamples - output.count {
                 throw SampleLimitExceeded.exceeded
