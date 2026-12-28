@@ -27,19 +27,21 @@ package enum AudioPrefetch: Sendable {
         case .memory(let audio):
             return audio
         case .file(let file, let sampleCount, let jumps):
-            let samples = try [Float](unsafeUninitializedCapacity: sampleCount) { buffer, initialized in
-                let bytes = UnsafeMutableRawBufferPointer(buffer)
-                guard let base = bytes.baseAddress else { return }
-                let chunkBytes = MediaDecoder.defaultChunkSize * MemoryLayout<Float>.stride
-                var offset = 0
-                while offset < bytes.count {
-                    try Task.checkCancellation()
-                    let count = min(chunkBytes, bytes.count - offset)
-                    let read = pread(file.fileDescriptor, base.advanced(by: offset), count, off_t(offset))
-                    guard read > 0 else { throw CocoaError(.fileReadUnknown) }
-                    offset += read
+            let samples = try await MediaRead.run { read in
+                try [Float](unsafeUninitializedCapacity: sampleCount) { buffer, initialized in
+                    let bytes = UnsafeMutableRawBufferPointer(buffer)
+                    guard let base = bytes.baseAddress else { return }
+                    let chunkBytes = MediaDecoder.defaultChunkSize * MemoryLayout<Float>.stride
+                    var offset = 0
+                    while offset < bytes.count {
+                        try read.checkCancellation()
+                        let count = min(chunkBytes, bytes.count - offset)
+                        let bytesRead = pread(file.fileDescriptor, base.advanced(by: offset), count, off_t(offset))
+                        guard bytesRead > 0 else { throw CocoaError(.fileReadUnknown) }
+                        offset += bytesRead
+                    }
+                    initialized = sampleCount
                 }
-                initialized = sampleCount
             }
             return DecodedAudio(samples: samples, timestampJumps: jumps)
         }

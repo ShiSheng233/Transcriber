@@ -26,46 +26,56 @@ public actor WaveformLoader {
 
     /// With `includingSpectrogram`, a decode this needs also makes the
     /// spectrogram, so a later `spectrogram(for:)` finds it.
-    public func waveform(for url: URL, includingSpectrogram: Bool = false) throws -> Waveform {
-        if let cached = memory[url] ?? diskCache?.waveform(for: url) {
+    public func waveform(for url: URL, includingSpectrogram: Bool = false) async throws -> Waveform {
+        if let cached = memory[url] { return cached }
+        if let diskCache, let cached = try await MediaRead.run({ _ in diskCache.waveform(for: url) }) {
             memory[url] = cached
             return cached
         }
-        return try decode(url, includingSpectrogram: includingSpectrogram && cachedSpectrogram(for: url) == nil).waveform
+        let needsSpectrogram = includingSpectrogram ? try await cachedSpectrogram(for: url) == nil : false
+        return try await decode(url, includingSpectrogram: needsSpectrogram).waveform
     }
 
     /// Stops early, throwing `CancellationError`, once the task is cancelled.
-    public func spectrogram(for url: URL) throws -> Spectrogram {
-        if let cached = cachedSpectrogram(for: url) {
+    public func spectrogram(for url: URL) async throws -> Spectrogram {
+        if let cached = try await cachedSpectrogram(for: url) {
             return cached
         }
         // Always made when asked for; nil would mean the builder was never created.
-        guard let spectrogram = try decode(url, includingSpectrogram: true).spectrogram else {
+        guard let spectrogram = try await decode(url, includingSpectrogram: true).spectrogram else {
             throw SpectrogramError.transformUnavailable
         }
         return spectrogram
     }
 
-    private func cachedSpectrogram(for url: URL) -> Spectrogram? {
-        guard let cached = spectrograms[url] ?? diskCache?.spectrogram(for: url) else { return nil }
+    private func cachedSpectrogram(for url: URL) async throws -> Spectrogram? {
+        if let cached = spectrograms[url] { return cached }
+        guard let diskCache, let cached = try await MediaRead.run({ _ in diskCache.spectrogram(for: url) }) else { return nil }
         spectrograms[url] = cached
         return cached
     }
 
     /// Summarized as it is decoded: a film's samples never sit in memory at once.
-    private func decode(_ url: URL, includingSpectrogram: Bool) throws -> (waveform: Waveform, spectrogram: Spectrogram?) {
-        var builder = Waveform.Builder()
-        var spectrogramBuilder = includingSpectrogram ? try Spectrogram.Builder() : nil
-        try decoder.decodeAudio(at: url) { samples in
-            builder.append(samples)
-            try spectrogramBuilder?.append(samples)
+    private func decode(_ url: URL, includingSpectrogram: Bool) async throws -> (waveform: Waveform, spectrogram: Spectrogram?) {
+        let (waveform, spectrogram) = try await MediaRead.run { [decoder, diskCache] read in
+            var builder = Waveform.Builder()
+            var spectrogramBuilder = includingSpectrogram ? try Spectrogram.Builder() : nil
+            try decoder.decodeAudio(at: url, read: read) { samples in
+                builder.append(samples)
+                try spectrogramBuilder?.append(samples)
+            }
+            let waveform = builder.finish()
+            let spectrogram = spectrogramBuilder?.finish()
+            try read.checkCancellation()
+            diskCache?.store(waveform, for: url)
+            if let spectrogram {
+                try read.checkCancellation()
+                diskCache?.store(spectrogram, for: url)
+            }
+            return (waveform, spectrogram)
         }
-        let waveform = builder.finish()
-        diskCache?.store(waveform, for: url)
         memory[url] = waveform
-        let spectrogram = spectrogramBuilder?.finish()
         if let spectrogram {
-            diskCache?.store(spectrogram, for: url)
             spectrograms[url] = spectrogram
         }
         return (waveform, spectrogram)

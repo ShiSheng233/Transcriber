@@ -148,7 +148,8 @@ public struct TranscriptionPipeline: Sendable {
         options: Options = Options(),
         progress: @escaping @Sendable (Progress) -> Void = { _ in }
     ) async throws -> [TimedText] {
-        let audio = try MediaDecoder(timestampHandling: options.timestampHandling).decodeAudio(at: url)
+        let decoder = MediaDecoder(timestampHandling: options.timestampHandling)
+        let audio = try await MediaRead.run { try decoder.decodeAudio(at: url, read: $0) }
         return try await transcribe(audio: audio, options: options, progress: progress)
     }
 
@@ -160,7 +161,9 @@ public struct TranscriptionPipeline: Sendable {
     ) async throws -> [TimedText] {
         try Task.checkCancellation()
         progress(.decodedAudio(duration: audio.duration, timestampJumps: audio.timestampJumps))
-        options.audioDecoded?(audio.samples)
+        if let audioDecoded = options.audioDecoded {
+            try await MediaRead.run { _ in audioDecoded(audio.samples) }
+        }
         return try await transcribe(samples: audio.samples, filter: options.filter, progress: progress)
     }
 
@@ -181,7 +184,7 @@ public struct TranscriptionPipeline: Sendable {
         let sliceEnd = end + Self.rangeContext
         guard sliceEnd > offset else { return [] }
         let decoder = MediaDecoder(timestampHandling: options.timestampHandling)
-        let slice = try decoder.decodeAudio(at: url, in: offset..<sliceEnd)
+        let slice = try await MediaRead.run { try decoder.decodeAudio(at: url, in: offset..<sliceEnd, read: $0) }
         guard !slice.isEmpty else { return [] }
         let segments = try await transcribe(samples: slice, filter: options.filter)
         return segments.compactMap { segment in

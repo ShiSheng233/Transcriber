@@ -19,29 +19,25 @@ public actor VideoFramesLoader {
 
     /// `nil` when the file has no video. The file is read off the actor and
     /// the reading stops when the calling task is cancelled.
-    public nonisolated func frames(for url: URL) async throws -> VideoFrames? {
-        if let cached = await cachedFrames(for: url) {
+    public func frames(for url: URL) async throws -> VideoFrames? {
+        if let cached = memory[url] {
+            remember(cached, for: url)
             return cached
         }
-        guard let frames = try reader.frames(at: url) else {
+        guard let frames = try await MediaRead.run({ [reader, diskCache] read -> VideoFrames? in
+            if let cached = diskCache?.frames(for: url) { return cached }
+            guard let frames = try reader.frames(at: url, read: read) else { return nil }
+            try read.checkCancellation()
+            diskCache?.store(frames, for: url)
+            return frames
+        }) else {
             return nil
         }
-        await remember(frames, for: url, storing: true)
+        remember(frames, for: url)
         return frames
     }
 
-    private func cachedFrames(for url: URL) -> VideoFrames? {
-        guard let cached = memory[url] ?? diskCache?.frames(for: url) else {
-            return nil
-        }
-        remember(cached, for: url, storing: false)
-        return cached
-    }
-
-    private func remember(_ frames: VideoFrames, for url: URL, storing: Bool) {
-        if storing {
-            diskCache?.store(frames, for: url)
-        }
+    private func remember(_ frames: VideoFrames, for url: URL) {
         memory[url] = frames
         recentURLs.removeAll { $0 == url }
         recentURLs.append(url)
