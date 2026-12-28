@@ -71,6 +71,7 @@ public struct TranscriptionPipeline: Sendable {
     public struct Options: Sendable {
         public var timestampHandling: MediaDecoder.TimestampHandling
         public var filter: SubtitleFilterSettings
+        public var enhanceAudioForVAD: Bool
         /// Handed the whole file's decoded audio once, before transcription,
         /// e.g. to keep a waveform without decoding the file again.
         public var audioDecoded: (@Sendable (_ samples: [Float]) -> Void)?
@@ -78,10 +79,12 @@ public struct TranscriptionPipeline: Sendable {
         public init(
             timestampHandling: MediaDecoder.TimestampHandling = .followTimestamps,
             filter: SubtitleFilterSettings = .none,
+            enhanceAudioForVAD: Bool = false,
             audioDecoded: (@Sendable (_ samples: [Float]) -> Void)? = nil
         ) {
             self.timestampHandling = timestampHandling
             self.filter = filter
+            self.enhanceAudioForVAD = enhanceAudioForVAD
             self.audioDecoded = audioDecoded
         }
     }
@@ -106,14 +109,16 @@ public struct TranscriptionPipeline: Sendable {
         case groups(GroupTranscriber)
     }
 
-    private let voiceActivityDetector: VoiceActivityDetector?
+    typealias DetectSpeech = @Sendable ([Float]) throws -> [SpeechSpan]
+
+    private let detectSpeech: DetectSpeech?
     private let recognizer: Recognizer
     private let settings: Settings
 
     public init(vadModel: WhisperVADModel, segmentGenerator: SegmentGenerator, settings: Settings = .chickenRice) {
         self.settings = settings
         let detector = VoiceActivityDetector(model: vadModel, settings: settings.vad)
-        self.voiceActivityDetector = detector
+        self.detectSpeech = detector.speechSpans(in:)
         let spectrogram = LogMelSpectrogram(melBandCount: segmentGenerator.backend.melBandCount, framing: .wholeSignal)
         switch settings.segmentation.mode {
         case .chunks:
@@ -139,8 +144,17 @@ public struct TranscriptionPipeline: Sendable {
         settings: Settings,
         recognizeGroup: @escaping @Sendable ([Float], Bool) async throws -> GroupTranscript?
     ) {
+        let detector = vadModel.map { VoiceActivityDetector(model: $0, settings: settings.vad) }
+        self.init(detectSpeech: detector?.speechSpans(in:), settings: settings, recognizeGroup: recognizeGroup)
+    }
+
+    init(
+        detectSpeech: DetectSpeech?,
+        settings: Settings,
+        recognizeGroup: @escaping @Sendable ([Float], Bool) async throws -> GroupTranscript?
+    ) {
         self.settings = settings
-        self.voiceActivityDetector = vadModel.map { VoiceActivityDetector(model: $0, settings: settings.vad) }
+        self.detectSpeech = detectSpeech
         recognizer = .groups(GroupTranscriber(recognize: { signal, _, dropsRepetitionLoops in
             guard let transcript = try await recognizeGroup(signal, dropsRepetitionLoops), !transcript.text.isEmpty else {
                 return nil
@@ -170,7 +184,9 @@ public struct TranscriptionPipeline: Sendable {
         if let audioDecoded = options.audioDecoded {
             try await MediaRead.run { _ in audioDecoded(audio.samples) }
         }
-        return try await transcribe(samples: audio.samples, filter: options.filter, progress: progress)
+        return try await transcribe(
+            samples: audio.samples, filter: options.filter, enhanceAudioForVAD: options.enhanceAudioForVAD, progress: progress
+        )
     }
 
     /// Audio decoded on each side of a range, so the VAD and the model hear
@@ -192,7 +208,7 @@ public struct TranscriptionPipeline: Sendable {
         let decoder = MediaDecoder(timestampHandling: options.timestampHandling)
         let slice = try await MediaRead.run { try decoder.decodeAudio(at: url, in: offset..<sliceEnd, read: $0) }
         guard !slice.isEmpty else { return [] }
-        let segments = try await transcribe(samples: slice, filter: options.filter)
+        let segments = try await transcribe(samples: slice, filter: options.filter, enhanceAudioForVAD: options.enhanceAudioForVAD)
         return segments.compactMap { segment in
             let segmentStart = segment.start + offset
             let segmentEnd = segment.end + offset
@@ -207,25 +223,37 @@ public struct TranscriptionPipeline: Sendable {
     public func transcribe(
         samples: [Float],
         filter: SubtitleFilterSettings = .none,
+        enhanceAudioForVAD: Bool = false,
         progress: @escaping @Sendable (Progress) -> Void = { _ in }
     ) async throws -> [TimedText] {
+        let vadSamples: [Float]?
         var speech: [SpeechSpan] = []
-        if let voiceActivityDetector {
+        if let detectSpeech {
             progress(.detectingSpeech)
-            speech = try voiceActivityDetector.speechSpans(in: samples)
+            if enhanceAudioForVAD {
+                try Task.checkCancellation()
+                vadSamples = SpeechAudioEnhancer.enhance(samples)
+                try Task.checkCancellation()
+            } else {
+                vadSamples = nil
+            }
+            speech = try detectSpeech(vadSamples ?? samples)
             progress(.detectedSpeech(spans: speech, padding: settings.vad.speechPadding))
             // infer.py returns nothing when the outer VAD finds no speech at all.
             guard speech.contains(where: { $0.end > $0.start }) else { return [] }
+        } else {
+            vadSamples = nil
         }
 
         let segments: [TimedText]
         switch recognizer {
         case .chunks(let chunkTranscriber):
             segments = try await transcribeInChunks(
-                chunkTranscriber, samples: samples, speech: speech, dropsRepetitionLoops: filter.dropsRepetitionLoops, progress: progress
+                chunkTranscriber, samples: samples, vadSamples: vadSamples, speech: speech,
+                dropsRepetitionLoops: filter.dropsRepetitionLoops, progress: progress
             )
         case .groups(let groupTranscriber):
-            let groups = voiceActivityDetector == nil
+            let groups = detectSpeech == nil
                 ? try CohereChunkPlanner.chunks(in: samples)
                 : SpeechGrouper.groups(speech, duration: AudioTime(samples: samples.count), settings: settings.segmentation)
             progress(.plannedChunks(count: groups.count))
@@ -249,6 +277,7 @@ public struct TranscriptionPipeline: Sendable {
     private func transcribeInChunks(
         _ chunkTranscriber: ChunkTranscriber,
         samples: [Float],
+        vadSamples: [Float]?,
         speech: [SpeechSpan],
         dropsRepetitionLoops: Bool,
         progress: @escaping @Sendable (Progress) -> Void
@@ -267,7 +296,7 @@ public struct TranscriptionPipeline: Sendable {
         progress(.plannedChunks(count: chunks.count))
 
         return try await transcribeConcurrently(chunks, progress: progress) { chunk in
-            try chunkTranscriber.transcribe(chunk, of: samples, dropsRepetitionLoops: dropsRepetitionLoops)
+            try chunkTranscriber.transcribe(chunk, of: samples, vadSamples: vadSamples, dropsRepetitionLoops: dropsRepetitionLoops)
         }
     }
 

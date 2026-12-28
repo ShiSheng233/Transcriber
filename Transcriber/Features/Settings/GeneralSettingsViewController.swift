@@ -7,6 +7,7 @@ final class GeneralSettingsViewController: SettingsPaneViewController {
     /// Wide enough for "32" so the slider doesn't shift as the value changes.
     private static let concurrencyLabelWidth: CGFloat = 24
 
+    private let enhanceAudioSwitch = NSSwitch()
     private lazy var backendPopUp = SettingsForm.popUp(
         EngineSettings.Backend.allCases.map(\.displayName),
         target: self, action: #selector(backendChanged(_:))
@@ -38,16 +39,27 @@ final class GeneralSettingsViewController: SettingsPaneViewController {
         concurrencyControl.spacing = 8
         concurrencyControl.widthAnchor.constraint(equalToConstant: SettingsForm.fieldWidth).isActive = true
 
+        enhanceAudioSwitch.target = self
+        enhanceAudioSwitch.action = #selector(enhanceAudioChanged(_:))
+
         return SettingsForm.page([
             SettingsForm.section(String(localized: "Performance"), rows: [
                 SettingsForm.row(String(localized: "Engine"), control: backendPopUp),
                 SettingsForm.row(String(localized: "Chunks at once"), description: String(localized: "4 is fastest on most Macs"), control: concurrencyControl),
             ], footer: String(localized: "Whisper models use the selected engine. Qwen3-ASR and Cohere Transcribe 2 always use MLX.")),
+            SettingsForm.section(String(localized: "Speech Detection"), rows: [
+                SettingsForm.row(
+                    String(localized: "Enhance audio for speech detection"),
+                    description: String(localized: "Helps find quiet speech in noise. Recognition uses raw audio."),
+                    control: enhanceAudioSwitch
+                ),
+            ]),
         ])
     }
 
     override func render() {
         let settings = viewModel.settings
+        enhanceAudioSwitch.state = settings.enhanceAudioForVAD ? .on : .off
         backendPopUp.selectItem(at: EngineSettings.Backend.allCases.firstIndex(of: settings.backend) ?? 0)
         // A stored count between stops shows at the nearest stop below it.
         let index = Self.concurrencyChoices.lastIndex { $0 <= settings.concurrentChunkCount } ?? 0
@@ -67,5 +79,9 @@ final class GeneralSettingsViewController: SettingsPaneViewController {
         let count = Self.concurrencyChoices[sender.integerValue]
         concurrencyLabel.integerValue = count
         viewModel.setConcurrentChunkCount(count)
+    }
+
+    @objc private func enhanceAudioChanged(_ sender: NSSwitch) {
+        viewModel.setEnhanceAudioForVAD(sender.state == .on)
     }
 }

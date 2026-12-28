@@ -57,7 +57,7 @@ struct ChunkQualitySentinelTests {
             original: partial, originalSpeechSpans: speech, retry: acrossSilence, retrySpeechSpans: speech
         ) == partial)
 
-        let transcriber = ChunkTranscriber(transcribePass: { _, _, _, _, isRetry in
+        let transcriber = ChunkTranscriber(transcribePass: { _, _, _, _, _, isRetry in
             (isRetry ? recovered : acrossSilence, speech)
         }, vadSettings: Self.originalVAD, alignmentSentinel: .default)
         #expect(try transcriber.transcribe(Self.chunk, of: Self.samples, dropsRepetitionLoops: false) == recovered)
@@ -144,7 +144,8 @@ struct ChunkQualitySentinelTests {
     @Test func healthyChunkDoesNotRetryAndEmptyAudioDoesNotDecode() throws {
         let original = [cue(start: 2, end: 4, text: "はい")]
         let passCount = Mutex(0)
-        let transcriber = ChunkTranscriber(transcribePass: { _, _, _, _, _ in
+        let transcriber = ChunkTranscriber(transcribePass: { _, samples, vadSamples, _, _, _ in
+            #expect(vadSamples == samples)
             passCount.withLock { $0 += 1 }
             return (original, Self.speechSpans)
         }, vadSettings: Self.originalVAD, alignmentSentinel: .default)
@@ -157,22 +158,28 @@ struct ChunkQualitySentinelTests {
     @Test func collapsedChunkRetriesOnceWithTighterFramingEvenIfStillCollapsed() throws {
         let original = [cue(start: 2, end: 2.2, text: "はい")]
         let improved = [cue(start: 2, end: 2.4, text: "はい")]
+        var vadSamples = Self.samples
+        vadSamples[Self.chunk.startOffset.samples] = 0.5
+        let expectedVAD = Array(vadSamples[Self.chunk.sampleRange(inAudioOfLength: vadSamples.count)])
+        let expectedRaw = Array(Self.samples[Self.chunk.sampleRange(inAudioOfLength: Self.samples.count)])
         let settingsUsed = Mutex<[VADSettings]>([])
-        let transcriber = ChunkTranscriber(transcribePass: { chunk, samples, dropsLoops, settings, decodesSpansSeparately in
+        let transcriber = ChunkTranscriber(transcribePass: { chunk, samples, detectorSamples, dropsLoops, settings, decodesSpansSeparately in
             #expect(chunk == Self.chunk)
             #expect(samples.count == Self.speechDuration.samples)
+            #expect(samples == expectedRaw)
+            #expect(detectorSamples == expectedVAD)
             #expect(dropsLoops)
             settingsUsed.withLock { $0.append(settings) }
             return (decodesSpansSeparately ? improved : original, Self.speechSpans)
         }, vadSettings: Self.originalVAD, alignmentSentinel: .default)
 
-        #expect(try transcriber.transcribe(Self.chunk, of: Self.samples, dropsRepetitionLoops: true) == improved)
+        #expect(try transcriber.transcribe(Self.chunk, of: Self.samples, vadSamples: vadSamples, dropsRepetitionLoops: true) == improved)
         #expect(settingsUsed.withLock { $0 } == [Self.originalVAD, ChunkQualitySentinel.tighterVADSettings(from: Self.originalVAD)])
     }
 
     @Test func disabledSentinelLeavesCollapsedOutputAlone() throws {
         let passCount = Mutex(0)
-        let transcriber = ChunkTranscriber(transcribePass: { _, _, _, _, _ in
+        let transcriber = ChunkTranscriber(transcribePass: { _, _, _, _, _, _ in
             passCount.withLock { $0 += 1 }
             return ([], Self.speechSpans)
         }, vadSettings: Self.originalVAD)
@@ -183,7 +190,7 @@ struct ChunkQualitySentinelTests {
     }
 
     @Test func retryPropagatesCancellation() {
-        let transcriber = ChunkTranscriber(transcribePass: { _, _, _, _, decodesSpansSeparately in
+        let transcriber = ChunkTranscriber(transcribePass: { _, _, _, _, _, decodesSpansSeparately in
             if decodesSpansSeparately { throw CancellationError() }
             return ([], Self.speechSpans)
         }, vadSettings: Self.originalVAD, alignmentSentinel: .default)
