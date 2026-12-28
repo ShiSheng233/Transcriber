@@ -139,6 +139,21 @@ struct WaveformViewModelTests {
         #expect(waveform.visibleStart == AudioTime(seconds: 1))
     }
 
+    @Test func draftTimesClampToZeroAndToTheAudioEndWhenKnown() async throws {
+        let beforeAudio = AudioTime(seconds: -1)
+        let insideAudio = AudioTime(seconds: 1)
+        let afterAudio = AudioTime(seconds: 3)
+        #expect(waveform.clampedDraftTime(beforeAudio) == .zero)
+        #expect(waveform.clampedDraftTime(afterAudio) == afterAudio)
+
+        try audio.writeTone(seconds: 1, between: 0.5)
+        waveform.show(audio.url)
+        try await waitUntilLoaded()
+        #expect(waveform.clampedDraftTime(beforeAudio) == .zero)
+        #expect(waveform.clampedDraftTime(insideAudio) == insideAudio)
+        #expect(waveform.clampedDraftTime(afterAudio) == AudioTime(seconds: 2))
+    }
+
     @Test func revealCentersLinesTouchingTheOutsideOfTheViewport() async throws {
         try audio.writeTone(seconds: 1, between: 0.5)
         waveform.show(audio.url)

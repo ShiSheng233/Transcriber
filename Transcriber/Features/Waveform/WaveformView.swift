@@ -34,6 +34,7 @@ final class WaveformView: NSView {
         static let scrollZoomSensitivity: CGFloat = 0.01
         /// Between the status message and the line through the middle.
         static let statusSpacing: CGFloat = 4
+        static let timingBadgeInset: CGFloat = 6
     }
 
     /// Ruler intervals to choose from, in seconds.
@@ -62,7 +63,8 @@ final class WaveformView: NSView {
 
     private enum Drag {
         case seeking
-        case handle(index: Int, isStart: Bool, fixed: AudioTime)
+        case draftStart(index: Int, downX: CGFloat)
+        case handle(index: Int, isStart: Bool, fixed: AudioTime, draftClickX: CGFloat?)
         /// Inside the active line: a click seeks, a drag moves the selection.
         case shift(grabbedAt: AudioTime, downX: CGFloat, isMoving: Bool)
     }
@@ -111,9 +113,9 @@ final class WaveformView: NSView {
 
     /// Reads what the drawing uses, so any change redraws.
     private func render() {
-        _ = (editor.displayedLines, editor.selection, editor.isEditable, editor.playbackTime)
+        _ = (editor.displayedLines, editor.selection, editor.isEditable, editor.playbackTime, editor.hasTimingPreview)
         _ = (waveform.waveform, waveform.snapSpans, waveform.isLoading, waveform.pointsPerSecond, waveform.visibleStart)
-        _ = (waveform.showsSpectrogram, waveform.spectrogram, waveform.isLoadingSpectrogram)
+        _ = (waveform.showsSpectrogram, waveform.spectrogram, waveform.isLoadingSpectrogram, waveform.isCommitAndAdvanceOn)
         _ = videoFrames.keyframeBoundaries
         if editor.activeIndex != displayedActiveIndex {
             displayedActiveIndex = editor.activeIndex
@@ -159,6 +161,7 @@ final class WaveformView: NSView {
         drawRuler()
         drawPlayhead()
         drawStatus(in: body)
+        if waveform.isCommitAndAdvanceOn { drawTimingBadge(in: body) }
     }
 
     private func drawRuler() {
@@ -220,7 +223,8 @@ final class WaveformView: NSView {
         guard let active, lines.indices.contains(active) else { return }
         let line = lines[active]
         let rect = self.rect(of: line, in: body)
-        accent.withAlphaComponent(0.18).setFill()
+        let timingColor = waveform.isCommitAndAdvanceOn && editor.hasTimingPreview ? NSColor.systemOrange : accent
+        timingColor.withAlphaComponent(0.18).setFill()
         rect.fill()
         // Overlaps with other lines in red.
         NSColor.systemRed.withAlphaComponent(0.25).setFill()
@@ -235,13 +239,13 @@ final class WaveformView: NSView {
             for (x, isStart) in [(rect.minX, true), (rect.maxX, false)] {
                 let isSnapped = snappedTime.map { CGFloat(waveform.x(of: $0)) == x } ?? false
                 let handleWidth = isSnapped ? Metrics.snappedHandleWidth : Metrics.handleWidth
-                accent.setFill()
+                timingColor.setFill()
                 NSRect(x: x - handleWidth / 2, y: rect.minY, width: handleWidth, height: rect.height).fill()
                 let tab = Metrics.grabTabSize
                 NSRect(x: isStart ? x : x - tab.width, y: rect.minY, width: tab.width, height: tab.height).fill()
             }
         }
-        if let dragLabel {
+        if let dragLabel, !waveform.isCommitAndAdvanceOn {
             let attributes: [NSAttributedString.Key: Any] = [
                 .font: NSFont.monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium),
                 .foregroundColor: NSColor.labelColor,
@@ -358,6 +362,32 @@ final class WaveformView: NSView {
         (message as NSString).draw(at: NSPoint(x: body.midX - size.width / 2, y: body.midY - size.height - Metrics.statusSpacing), withAttributes: attributes)
     }
 
+    private func drawTimingBadge(in body: NSRect) {
+        let isDraft = editor.hasTimingPreview
+        let label: String
+        if isDraft {
+            label = String(localized: "Draft: G Commit & Next, ⎋ Discard")
+        } else {
+            label = String(localized: "Click-to-Time: Left Start, Right End, G Commit & Next")
+        }
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: isDraft ? .medium : .regular),
+            .foregroundColor: isDraft ? NSColor.labelColor : NSColor.secondaryLabelColor,
+        ]
+        let text = label as NSString
+        let size = text.size(withAttributes: attributes)
+        let inset = Metrics.timingBadgeInset
+        let badge = NSRect(x: body.minX + inset, y: body.maxY - size.height - 2 * inset - Metrics.soundBarHeight,
+                           width: min(ceil(size.width) + 2 * inset, body.width - 2 * inset), height: ceil(size.height) + inset)
+        guard badge.width > 2 * inset, badge.minY >= body.minY else { return }
+        let path = NSBezierPath(roundedRect: badge, xRadius: inset, yRadius: inset)
+        NSColor.windowBackgroundColor.withAlphaComponent(0.95).setFill()
+        path.fill()
+        (isDraft ? NSColor.systemOrange : NSColor.separatorColor).setStroke()
+        path.stroke()
+        text.draw(with: badge.insetBy(dx: inset, dy: inset / 2), options: [.truncatesLastVisibleLine, .usesLineFragmentOrigin], attributes: attributes)
+    }
+
     private func rect(of line: TimedText, in body: NSRect) -> NSRect {
         let minX = CGFloat(waveform.x(of: line.start))
         let maxX = CGFloat(waveform.x(of: line.end))
@@ -394,7 +424,7 @@ final class WaveformView: NSView {
         switch hit(at: point) {
         case .some((_, .some)):
             NSCursor.resizeLeftRight.set()
-        case .some((_, nil)):
+        case .some((_, nil)) where !waveform.isCommitAndAdvanceOn:
             NSCursor.openHand.set()
         default:
             NSCursor.arrow.set()
@@ -404,6 +434,10 @@ final class WaveformView: NSView {
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         let point = convert(event.locationInWindow, from: nil)
+        if waveform.isCommitAndAdvanceOn, event.modifierFlags.contains(.control) {
+            showContextMenu(with: event, at: point)
+            return
+        }
         let time = waveform.time(atX: Double(point.x))
         let lineUnderPointer = lineIndex(at: point)
         let isOnLabelStrip = point.y > Metrics.rulerHeight && point.y <= Metrics.rulerHeight + Metrics.labelStripHeight
@@ -411,13 +445,17 @@ final class WaveformView: NSView {
             onSelectLine(index)
             return
         }
-        switch hit(at: point) {
-        case .some((let index, .some(let isStart))):
+        let target = hit(at: point)
+        let draftIndex = event.clickCount == 1 ? draftIndex(at: point) : nil
+        if case .some((let index, .some(let isStart))) = target {
             guard let line = editor.activeLine else { return }
-            drag = .handle(index: index, isStart: isStart, fixed: isStart ? line.end : line.start)
-        case .some((_, nil)):
+            drag = .handle(index: index, isStart: isStart, fixed: isStart ? line.end : line.start,
+                           draftClickX: draftIndex == nil ? nil : point.x)
+        } else if let draftIndex {
+            drag = .draftStart(index: draftIndex, downX: point.x)
+        } else if target != nil, !waveform.isCommitAndAdvanceOn {
             drag = .shift(grabbedAt: time, downX: point.x, isMoving: false)
-        default:
+        } else {
             drag = .seeking
             seek(toX: point.x)
         }
@@ -426,12 +464,17 @@ final class WaveformView: NSView {
     override func mouseDragged(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         guard let drag else { return }
+        if case .draftStart = drag { return }
+        if case .handle(_, _, _, let downX?) = drag, abs(point.x - downX) < Metrics.dragThreshold { return }
         autoscroll(for: point.x)
         let snaps = !event.modifierFlags.contains(.option)
         switch drag {
         case .seeking:
             seek(toX: point.x)
-        case .handle(let index, let isStart, let fixed):
+        case .draftStart:
+            break
+        case .handle(let index, let isStart, let fixed, _):
+            self.drag = .handle(index: index, isStart: isStart, fixed: fixed, draftClickX: nil)
             var time = waveform.time(atX: Double(point.x))
             snappedTime = snaps ? snapTarget(near: time, excluding: index) : nil
             time = snappedTime ?? time
@@ -441,7 +484,8 @@ final class WaveformView: NSView {
             time = max(time, .zero)
             let start = isStart ? time : fixed
             let end = isStart ? fixed : time
-            editor.previewTimes(of: index, start: start, end: end, movesNeighbours: event.modifierFlags.contains(.shift))
+            editor.previewTimes(of: index, start: start, end: end, movesNeighbours: event.modifierFlags.contains(.shift),
+                                preservesUnchangedNeighbours: waveform.isCommitAndAdvanceOn)
             dragLabel = "\(SubtitleTimeFormat.string(isStart ? start : end))  (\(SubtitleTimeFormat.string(end - start)))"
         case .shift(let grabbedAt, let downX, let isMoving):
             guard isMoving || abs(point.x - downX) >= Metrics.dragThreshold else { return }
@@ -459,9 +503,14 @@ final class WaveformView: NSView {
     override func mouseUp(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         switch drag {
-        case .handle:
+        case .draftStart(let index, let downX), .handle(let index, _, _, let downX?):
+            if draftIndex(at: point) == index, abs(point.x - downX) < Metrics.dragThreshold {
+                editor.previewStart(of: index, to: draftTime(at: point, excluding: index, event: event),
+                                    movesNeighbours: event.modifierFlags.contains(.shift))
+            }
+        case .handle where !waveform.isCommitAndAdvanceOn:
             editor.commitTimingPreview(actionName: String(localized: "Change Times"))
-        case .shift(_, _, isMoving: true):
+        case .shift(_, _, isMoving: true) where !waveform.isCommitAndAdvanceOn:
             editor.commitTimingPreview(actionName: String(localized: "Shift Times"))
         case .shift(_, _, isMoving: false):
             seek(toX: point.x)
@@ -476,8 +525,29 @@ final class WaveformView: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        // The menu acts on the selection: a click on another line selects it first.
         let point = convert(event.locationInWindow, from: nil)
+        if !event.modifierFlags.contains(.control), let index = draftIndex(at: point) {
+            window?.makeFirstResponder(self)
+            editor.previewEnd(of: index, to: draftTime(at: point, excluding: index, event: event),
+                              movesNeighbours: event.modifierFlags.contains(.shift))
+            return
+        }
+        showContextMenu(with: event, at: point)
+    }
+
+    private func draftIndex(at point: NSPoint) -> Int? {
+        guard waveform.isCommitAndAdvanceOn, editor.isEditable, point.y > Metrics.rulerHeight else { return nil }
+        return editor.activeIndex
+    }
+
+    private func draftTime(at point: NSPoint, excluding index: Int, event: NSEvent) -> AudioTime {
+        let time = waveform.time(atX: Double(point.x))
+        let target = event.modifierFlags.contains(.option) ? time : snapTarget(near: time, excluding: index) ?? time
+        return waveform.clampedDraftTime(target)
+    }
+
+    private func showContextMenu(with event: NSEvent, at point: NSPoint) {
+        // The menu acts on the selection: a click on another line selects it first.
         if let index = lineIndex(at: point), !editor.selection.contains(index) {
             onSelectLine(index)
         }
@@ -548,6 +618,10 @@ final class WaveformView: NSView {
             KeyboardShortcut(name: String(localized: "Move Playhead Forward 1 s"), keyEquivalent: String(NSEvent.SpecialKey.rightArrow.unicodeScalar), modifiers: .shift),
             KeyboardShortcut(name: String(localized: "Move an Edge with the Touching Line"), keyEquivalent: "", modifiers: .shift, gesture: drag),
             KeyboardShortcut(name: String(localized: "Move an Edge Without Snapping"), keyEquivalent: "", modifiers: .option, gesture: drag),
+            KeyboardShortcut(name: String(localized: "Set Draft Start"), keyEquivalent: "", gesture: String(localized: "Click")),
+            KeyboardShortcut(name: String(localized: "Set Draft End"), keyEquivalent: "", gesture: String(localized: "Right-Click")),
+            KeyboardShortcut(name: String(localized: "Commit Timing and Next Line"), keyEquivalent: "g"),
+            KeyboardShortcut(name: String(localized: "Discard Timing Draft"), keyEquivalent: "\u{1b}"),
             KeyboardShortcut(name: String(localized: "Zoom"), keyEquivalent: "", modifiers: .option, gesture: scroll),
             KeyboardShortcut(name: String(localized: "Zoom"), keyEquivalent: "", modifiers: .command, gesture: scroll),
         ]
@@ -557,6 +631,18 @@ final class WaveformView: NSView {
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else {
             super.keyDown(with: event)
             return
+        }
+        if waveform.isCommitAndAdvanceOn {
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "g", "\r":
+                NSApp.sendAction(#selector(SubtitleEditorCommands.commitTimingAndAdvance(_:)), to: nil, from: self)
+                return
+            case "\u{1b}" where editor.hasTimingPreview:
+                NSApp.sendAction(#selector(SubtitleEditorCommands.discardTimingDraft(_:)), to: nil, from: self)
+                return
+            default:
+                break
+            }
         }
         let step = event.modifierFlags.contains(.shift) ? Self.largeNudge : Self.nudge
         switch event.specialKey {

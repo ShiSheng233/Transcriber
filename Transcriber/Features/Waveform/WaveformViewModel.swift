@@ -26,6 +26,7 @@ final class WaveformViewModel {
     private(set) var visibleStart = AudioTime.zero
     /// Shows the spectrogram instead of the peaks; the peaks stay while it loads.
     private(set) var showsSpectrogram = false
+    private(set) var isCommitAndAdvanceOn = false
     /// The shown file's spectrogram, made only once it is asked for.
     private(set) var spectrogram: Spectrogram?
     private(set) var isLoadingSpectrogram = false
@@ -113,6 +114,11 @@ final class WaveformViewModel {
         }
     }
 
+    func setCommitAndAdvance(_ on: Bool) {
+        guard on != isCommitAndAdvanceOn else { return }
+        isCommitAndAdvanceOn = on
+    }
+
     /// Once the waveform is in: the spectrogram is analyzed after it, so the
     /// peaks show (and times snap) while it is made.
     private func loadSpectrogramIfShown() {
@@ -154,6 +160,12 @@ final class WaveformViewModel {
 
     func time(atX x: Double) -> AudioTime {
         visibleStart + AudioTime(seconds: x / pointsPerSecond)
+    }
+
+    func clampedDraftTime(_ time: AudioTime) -> AudioTime {
+        let nonnegative = max(time, .zero)
+        let end = duration
+        return end > .zero ? min(nonnegative, end) : nonnegative
     }
 
     func x(of time: AudioTime) -> Double {

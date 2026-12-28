@@ -293,8 +293,8 @@ final class SubtitleEditorViewModel {
     /// Aegisub "Shift to current frame": moves the selection so the active
     /// line starts at the playhead.
     func shiftToPlayback() {
-        guard canEditSelection, let line = activeLine else { return }
-        let offset = playbackTime - line.start
+        guard canEditSelection, let index = activeIndex else { return }
+        let offset = playbackTime - lines[index].start
         guard offset != .zero else { return }
         shift(by: offset, changing: .both, scope: .selectedLines)
     }
