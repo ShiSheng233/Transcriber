@@ -74,6 +74,9 @@ final class JobDetailViewController: NSViewController {
         editorView.onUserSelectedLine = { [weak self] index in
             self?.seekToLine(index)
         }
+        editorView.onSpatialEditBoxChanged = { [weak self] in
+            self?.render()
+        }
         waveformView.onSeek = { [weak self] time in
             self?.seek(to: time.seconds)
         }
@@ -246,8 +249,12 @@ final class JobDetailViewController: NSViewController {
         modeControl.selectedSegment = viewModel.subtitleMode == .translate ? 1 : 0
         editorView.setPlaceholder(viewModel.subtitlesPlaceholder)
         let spatial = viewModel.isSpatialStageEnabled
+        let previewIndex = spatial && viewModel.showsVideo ? viewModel.editor.playingIndex : nil
+        let showsPreviewText = editorView.setSpatialPreview(
+            enabled: spatial && viewModel.showsVideo, cueIndex: previewIndex
+        )
         subtitleOverlay.setSubtitle(
-            viewModel.isAudioOnly && !spatial ? nil : viewModel.currentSubtitle,
+            showsPreviewText && (!viewModel.isAudioOnly || spatial) ? viewModel.currentSubtitle : nil,
             spatialPlacement: viewModel.currentSpatialPlacement,
             panPosition: viewModel.currentSpatialPan,
             isSpatialEnabled: spatial

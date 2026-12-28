@@ -34,6 +34,13 @@ final class SubtitleEditorView: NSView {
     private let endField = NSTextField()
     private let characterCountLabel = NSTextField(labelWithString: "")
     private let textView = SubtitleTextView()
+    private lazy var editBox = buildEditBox()
+    private var usesSpatialPreview = false
+    private var spatialCueIndex: Int?
+    private var hasOpenedSpatialEditBox = false
+    private var rowWithPreviewText: Int?
+    private var rowWithEditBox: Int?
+    var onSpatialEditBoxChanged: () -> Void = {}
     /// In the empty edit box while no line is selected.
     private let textHint = NSTextField(labelWithString: String(localized: "Select a line to edit it"))
     private var displayedRows: [SubtitleEditorViewModel.Row] = []
@@ -62,7 +69,6 @@ final class SubtitleEditorView: NSView {
         qaBar.onShowThresholds = { [weak self] in self?.onShowQAThresholds() }
         qaBar.onStep = { [weak self] forward in self?.stepQAIssue(forward: forward) }
         buildGrid()
-        let editBox = buildEditBox()
         let gridScroll = NSScrollView()
         gridScroll.documentView = tableView
         gridScroll.hasVerticalScroller = true
@@ -126,6 +132,27 @@ final class SubtitleEditorView: NSView {
         actionBarSeparator.isHidden = !isVisible
     }
 
+    func setSpatialPreview(enabled: Bool, cueIndex: Int?) -> Bool {
+        usesSpatialPreview = enabled
+        spatialCueIndex = cueIndex
+        if !enabled { hasOpenedSpatialEditBox = false }
+        updateSpatialRows()
+        return cueIndex == nil || cueIndex != rowWithEditBox
+    }
+
+    private func updateSpatialRows() {
+        let previous = [rowWithPreviewText, rowWithEditBox]
+        editBox.isHidden = usesSpatialPreview && !hasOpenedSpatialEditBox
+        rowWithEditBox = usesSpatialPreview && !editBox.isHidden ? viewModel.activeIndex : nil
+        rowWithPreviewText = usesSpatialPreview && spatialCueIndex != rowWithEditBox ? spatialCueIndex : nil
+        let current = [rowWithPreviewText, rowWithEditBox]
+        guard previous != current else { return }
+        let changed = IndexSet((previous + current).compactMap { $0 }.filter(displayedRows.indices.contains))
+        if !changed.isEmpty {
+            tableView.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integersIn: 0..<tableView.numberOfColumns))
+        }
+    }
+
     func showFindBar() {
         qaBar.isHidden = true
         findBar.isHidden = false
@@ -186,6 +213,12 @@ final class SubtitleEditorView: NSView {
     /// Puts the cursor in the text box (double-click in the grid).
     func focusText() {
         guard viewModel.canEditSelection else { return }
+        if usesSpatialPreview && editBox.isHidden {
+            hasOpenedSpatialEditBox = true
+            updateSpatialRows()
+            onSpatialEditBoxChanged()
+            layoutSubtreeIfNeeded()
+        }
         window?.makeFirstResponder(textView)
     }
 
@@ -365,6 +398,7 @@ final class SubtitleEditorView: NSView {
                 scrollToShow(row: first)
             }
         }
+        updateSpatialRows()
         actionBar.validate()
         findBar.refresh()
         qaBar.refresh()
@@ -486,6 +520,7 @@ extension SubtitleEditorView: NSTableViewDataSource, NSTableViewDelegate {
         let cell = (tableView.makeView(withIdentifier: identifier, owner: nil) as? SubtitleGridCellView)
             ?? SubtitleGridCellView(identifier: identifier)
         let overlapping = rowData.overlapsActiveLine
+        let inEditBox = row == rowWithEditBox
         switch identifier {
         case Column.number:
             cell.configure(
@@ -494,17 +529,18 @@ extension SubtitleEditorView: NSTableViewDataSource, NSTableViewDelegate {
             )
             cell.toolTip = rowData.confidenceSummary.isEmpty ? nil : rowData.confidenceSummary
         case Column.start:
-            cell.configure(text: rowData.start, role: .time, alignment: .right, isOverlapping: overlapping)
+            cell.configure(text: inEditBox ? "" : rowData.start, role: .time, alignment: .right, isOverlapping: overlapping)
         case Column.end:
-            cell.configure(text: rowData.end, role: .time, alignment: .right, isOverlapping: overlapping)
+            cell.configure(text: inEditBox ? "" : rowData.end, role: .time, alignment: .right, isOverlapping: overlapping)
         case Column.duration:
-            cell.configure(text: rowData.duration, role: .time, alignment: .right)
+            cell.configure(text: inEditBox ? "" : rowData.duration, role: .time, alignment: .right)
         case Column.speed:
             cell.configure(text: rowData.charactersPerSecond, role: .time, alignment: .right, readingSpeedWarning: rowData.readingSpeedWarning)
         default:
             cell.configure(
-                text: rowData.text, role: .text, alignment: .natural, isOverlapping: overlapping,
-                original: viewModel.showsSourceColumn ? (rowData.source.isEmpty ? "—" : rowData.source) : nil
+                text: inEditBox || row == rowWithPreviewText ? "" : rowData.text,
+                role: .text, alignment: .natural, isOverlapping: overlapping,
+                original: !inEditBox && viewModel.showsSourceColumn ? (rowData.source.isEmpty ? "—" : rowData.source) : nil
             )
         }
         return cell
@@ -512,6 +548,10 @@ extension SubtitleEditorView: NSTableViewDataSource, NSTableViewDelegate {
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !isApplyingSelection else { return }
+        if hasOpenedSpatialEditBox {
+            hasOpenedSpatialEditBox = false
+            updateSpatialRows()
+        }
         let indices = Array(tableView.selectedRowIndexes)
         viewModel.select(indices)
         if indices.count == 1, let index = indices.first {

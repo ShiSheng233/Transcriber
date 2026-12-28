@@ -46,6 +46,22 @@ struct BatchSubtitleWriterTests {
         }
     }
 
+    @Test func spatialPlacementReachesOnlyASSOutput() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let input = folder.appendingPathComponent("Audio.wav")
+        let cue = TimedText(
+            start: .zero, end: AudioTime(seconds: 1), text: "From the left",
+            spatialPlacement: SpatialPlacement(startPan: -1, endPan: -1, earChannel: .left)
+        )
+        var writer = BatchSubtitleWriter()
+        let outputs = try writer.write([cue], originals: [], for: input, to: folder, formats: [.ass, .srt], spatialASS: true)
+
+        let ass = try String(contentsOf: #require(outputs.first), encoding: .utf8)
+        let srt = try String(contentsOf: #require(outputs.last), encoding: .utf8)
+        #expect(ass.contains(",Left,"))
+        #expect(srt == SubtitleRenderer.render([cue], as: .srt))
+    }
+
     @Test func noFormatsWriteNoFiles() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let input = folder.appendingPathComponent("Audio.mp3")
