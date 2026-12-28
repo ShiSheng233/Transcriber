@@ -178,7 +178,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if settingsWindowController == nil {
             settingsWindowController = SettingsWindowController(
                 viewModel: SettingsViewModel(
-                    store: environment.settingsStore, apiKeyStore: environment.apiKeyStore, library: environment.modelLibrary
+                    store: environment.settingsStore, apiKeyStore: environment.apiKeyStore,
+                    library: environment.modelLibrary, downloader: environment.modelDownloader
                 ),
                 shortcutsViewModel: ShortcutsViewModel()
             )

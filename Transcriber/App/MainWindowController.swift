@@ -261,14 +261,13 @@ final class MainWindowController: NSWindowController {
         }
         let alert = NSAlert()
         alert.messageText = String(localized: "No Models Installed")
-        alert.informativeText = String(localized: "Choose a models folder in Settings. Each model needs its own folder with a model.json.")
-        alert.addButton(withTitle: String(localized: "Open Settings"))
+        alert.informativeText = String(localized: "Download a model or choose a folder with one. Your files will queue when a model is ready.")
+        alert.addButton(withTitle: String(localized: "Set Up Models…"))
         alert.addButton(withTitle: String(localized: "Cancel"))
         alert.beginSheetModal(for: window) { [weak self] response in
-            self?.queueViewModel.dismissMissingModels()
-            if response == .alertFirstButtonReturn {
-                self?.openSettings(.models)
-            }
+            let setUp = response == .alertFirstButtonReturn
+            self?.queueViewModel.resolveMissingModels(setUp: setUp)
+            if setUp { self?.openSettings(.models) }
         }
     }
 
