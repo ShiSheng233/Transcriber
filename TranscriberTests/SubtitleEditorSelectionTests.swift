@@ -95,7 +95,7 @@ struct SubtitleEditorSelectionTests {
     }
 
     @Test func aRunningJobsLinesAreFollowedUntilTheEditorOwnsThem() {
-        let editor = SubtitleEditorViewModel()
+        let editor = SubtitleEditorViewModel(userDefaults: TestLines.isolatedDefaults())
         editor.load(Array(TestLines.three.prefix(1)), isEditable: false)
         editor.follow(TestLines.three, isEditable: false)
         #expect(editor.lines == TestLines.three)

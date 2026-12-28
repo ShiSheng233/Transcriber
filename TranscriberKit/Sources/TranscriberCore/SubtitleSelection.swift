@@ -48,12 +48,12 @@ public enum SubtitleSelection {
     }
 
     /// Every line overlapping some other line, by a sweep over start times.
-    private static func overlappingIndices(_ lines: [TimedText]) -> [Int] {
+    static func overlappingIndices(_ lines: [TimedText], tolerance: AudioTime = .zero) -> [Int] {
         let order = lines.indices.sorted { (lines[$0].start, $0) < (lines[$1].start, $1) }
         var result = Set<Int>()
         var latest: Int?
-        for index in order where lines[index].start < lines[index].end {
-            if let latest, lines[latest].end > lines[index].start {
+        for index in order where lines[index].end - lines[index].start > tolerance {
+            if let latest, lines[latest].end - lines[index].start > tolerance {
                 result.insert(latest)
                 result.insert(index)
             }

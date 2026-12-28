@@ -3,6 +3,10 @@ import TranscriberCore
 
 /// Short ways to write subtitle lines and editors in tests.
 enum TestLines {
+    static func isolatedDefaults() -> UserDefaults {
+        UserDefaults(suiteName: "TranscriberTests.\(UUID())")!
+    }
+
     static func line(_ startMilliseconds: Int, _ endMilliseconds: Int, _ text: String, isDoubtful: Bool? = nil) -> TimedText {
         TimedText(
             start: AudioTime(milliseconds: startMilliseconds),
@@ -20,7 +24,7 @@ enum TestLines {
     /// An editable editor holding `lines`. The caller keeps `undoManager`
     /// alive: the editor holds it weakly, as it holds the window's.
     static func editor(_ lines: [TimedText] = three, originals: [TimedText] = [], undoManager: UndoManager? = nil) -> SubtitleEditorViewModel {
-        let editor = SubtitleEditorViewModel()
+        let editor = SubtitleEditorViewModel(userDefaults: isolatedDefaults())
         editor.load(lines, originalLines: originals, isEditable: true)
         editor.undoManager = undoManager
         return editor

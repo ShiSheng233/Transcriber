@@ -9,7 +9,7 @@ struct SubtitleEditorConsistencyTests {
     }
 
     @Test func proofreadingIsOneUndoStepAndSkipsLinesChangedMeanwhile() {
-        let editor = SubtitleEditorViewModel()
+        let editor = SubtitleEditorViewModel(userDefaults: TestLines.isolatedDefaults())
         let undoManager = UndoManager()
         undoManager.groupsByEvent = false
         editor.undoManager = undoManager
@@ -36,7 +36,7 @@ struct SubtitleEditorConsistencyTests {
     }
 
     @Test func unifiesTheChosenSpellingsAsOneUndoStep() throws {
-        let editor = SubtitleEditorViewModel()
+        let editor = SubtitleEditorViewModel(userDefaults: TestLines.isolatedDefaults())
         let undoManager = UndoManager()
         undoManager.groupsByEvent = false
         editor.undoManager = undoManager
@@ -74,7 +74,7 @@ struct SubtitleEditorConsistencyTests {
     }
 
     @Test func aGlossaryTermKeepsTheGlossarySpelling() {
-        let editor = SubtitleEditorViewModel()
+        let editor = SubtitleEditorViewModel(userDefaults: TestLines.isolatedDefaults())
         editor.load([Self.line(0, "ｱﾘｽだよ")], isEditable: true)
         let groups = editor.termVariantGroups(glossaryTerms: ["アリス", "爱丽丝"])
         #expect(groups.map(\.suggestedSpelling) == ["アリス"])
