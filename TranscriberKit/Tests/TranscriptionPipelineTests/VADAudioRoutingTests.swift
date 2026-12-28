@@ -14,7 +14,7 @@ struct VADAudioRoutingTests {
         let pipeline = TranscriptionPipeline(detectSpeech: { signal in
             #expect(signal == (enhanceAudioForVAD ? enhanced : samples))
             return [SpeechSpan(start: .zero, end: AudioTime(samples: signal.count))]
-        }, settings: settings) { signal, _ in
+        }, settings: settings) { signal, _, _ in
             #expect(signal == samples)
             return GroupTranscript(text: "Hello", words: nil)
         }
@@ -26,7 +26,7 @@ struct VADAudioRoutingTests {
         let pipeline = TranscriptionPipeline(detectSpeech: { signal in
             #expect(signal.isEmpty)
             return []
-        }, settings: .chickenRice) { _, _ in
+        }, settings: .chickenRice) { _, _, _ in
             Issue.record("Unexpected recognition")
             return GroupTranscript(text: "", words: nil)
         }
@@ -35,7 +35,7 @@ struct VADAudioRoutingTests {
 
     @Test func detectorErrorsPropagate() async {
         struct DetectorError: Error {}
-        let pipeline = TranscriptionPipeline(detectSpeech: { _ in throw DetectorError() }, settings: .chickenRice) { _, _ in
+        let pipeline = TranscriptionPipeline(detectSpeech: { _ in throw DetectorError() }, settings: .chickenRice) { _, _, _ in
             Issue.record("Unexpected recognition")
             return GroupTranscript(text: "", words: nil)
         }

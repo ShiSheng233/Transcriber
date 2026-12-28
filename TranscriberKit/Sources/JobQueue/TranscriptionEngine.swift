@@ -140,8 +140,8 @@ public actor TranscriptionEngine {
         return TranscriptionPipeline(
             vadModel: vadModel,
             settings: .init(model: model, concurrentChunkCount: 1),
-            recognizeGroup: { samples, dropsRepetitionLoops in
-                try await recognizer.transcribe(samples, dropsRepetitionLoops: dropsRepetitionLoops)
+            recognizeGroup: { samples, dropsRepetitionLoops, context in
+                try await recognizer.transcribe(samples, dropsRepetitionLoops: dropsRepetitionLoops, context: context)
             }
         )
     }

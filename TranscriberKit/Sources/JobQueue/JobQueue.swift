@@ -29,6 +29,16 @@ public actor JobQueue {
             self.output = output
             self.llm = llm
         }
+
+        func recognitionOptions(
+            for model: RecognitionModel, audioDecoded: (@Sendable ([Float]) -> Void)? = nil
+        ) -> TranscriptionPipeline.Options {
+            var options = TranscriptionPipeline.Options(filter: filter, enhanceAudioForVAD: enhanceAudioForVAD, audioDecoded: audioDecoded)
+            if case .qwen3ASR = model.decoding, let llm {
+                options.qwenContext = llm.settings.glossaryEntries.map(\.source).joined(separator: ", ")
+            }
+            return options
+        }
     }
 
     public struct LLMConfiguration: Sendable {
@@ -713,10 +723,7 @@ public actor JobQueue {
         }
         try Task.checkCancellation()
         let pipeline = try await loadPipeline(model, for: jobID, settings: configuration.engine)
-        return try await pipeline.transcribe(
-            fileAt: mediaURL, from: start, to: end,
-            options: .init(filter: configuration.filter, enhanceAudioForVAD: configuration.enhanceAudioForVAD)
-        )
+        return try await pipeline.transcribe(fileAt: mediaURL, from: start, to: end, options: configuration.recognitionOptions(for: model))
     }
 
     /// Hands recognition to the next waiter, or frees it.
@@ -978,11 +985,7 @@ public actor JobQueue {
         let segments = try await withOrderedProgress { queue, progress in
             queue.record(progress, for: jobID)
         } work: { report in
-            let options = TranscriptionPipeline.Options(
-                filter: configuration.filter,
-                enhanceAudioForVAD: configuration.enhanceAudioForVAD,
-                audioDecoded: waveformKeeper(for: job.sourceURL)
-            )
+            let options = configuration.recognitionOptions(for: model, audioDecoded: waveformKeeper(for: job.sourceURL))
             if let audio = try await takePrefetchedAudio(for: job) {
                 return try await pipeline.transcribe(audio: audio, options: options, progress: report)
             }

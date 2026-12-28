@@ -6,18 +6,18 @@ import TranscriptionPipeline
 
 /// Serializes access to the MLX model, one audio window at a time.
 actor MLXGroupRecognizer {
-    private let generate: (MLXArray, Bool) throws -> GroupTranscript?
+    private let generate: (MLXArray, Bool, String) throws -> GroupTranscript?
 
-    private init(generate: sending @escaping (MLXArray, Bool) throws -> GroupTranscript?) {
+    private init(generate: sending @escaping (MLXArray, Bool, String) throws -> GroupTranscript?) {
         self.generate = generate
     }
 
     static func load(qwen settings: RecognitionModel.Qwen3ASR) async throws -> MLXGroupRecognizer {
         let model = try await Qwen3ASRModel.fromModelDirectory(settings.directory)
-        return MLXGroupRecognizer { audio, dropsRepetitionLoops in
+        return MLXGroupRecognizer { audio, dropsRepetitionLoops, context in
             let text = try QwenGroupDecoding.transcribe(dropsRepetitionLoops: dropsRepetitionLoops) { penalty in
                 model.generate(
-                    audio: audio, maxTokens: settings.maximumGeneratedTokenCount,
+                    audio: audio, maxTokens: settings.maximumGeneratedTokenCount, context: context,
                     language: settings.languageCode, repetitionPenalty: penalty
                 ).text
             }
@@ -34,7 +34,7 @@ actor MLXGroupRecognizer {
             transcriptMode: settings.transcriptMode == .clean ? .clean : .verbatim,
             wordTimestamps: model.supportsWordTimestamps
         )
-        return MLXGroupRecognizer { audio, _ in
+        return MLXGroupRecognizer { audio, _, _ in
             let output: STTOutput
             do {
                 output = try model.generate(audio: audio, generationParameters: parameters, options: options)
@@ -58,9 +58,9 @@ actor MLXGroupRecognizer {
         }
     }
 
-    func transcribe(_ samples: [Float], dropsRepetitionLoops: Bool) throws -> GroupTranscript? {
+    func transcribe(_ samples: [Float], dropsRepetitionLoops: Bool, context: String) throws -> GroupTranscript? {
         try Task.checkCancellation()
-        let transcript = try generate(MLXArray(samples), dropsRepetitionLoops)
+        let transcript = try generate(MLXArray(samples), dropsRepetitionLoops, context)
         try Task.checkCancellation()
         return transcript
     }
