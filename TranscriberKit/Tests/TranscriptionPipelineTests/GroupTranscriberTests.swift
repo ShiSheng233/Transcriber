@@ -29,7 +29,7 @@ struct GroupTranscriberTests {
         var settings = TranscriptionPipeline.Settings.chickenRice
         settings.segmentation.leadingSilence = .zero
         settings.merge.isEnabled = false
-        let pipeline = TranscriptionPipeline(vadModel: nil, settings: settings) { signal in
+        let pipeline = TranscriptionPipeline(vadModel: nil, settings: settings) { signal, _ in
             let text = signal.first == 0 ? "Next" : "First"
             let word = TimedText(start: AudioTime(seconds: 1), end: AudioTime(seconds: 2), text: text)
             return GroupTranscript(text: text, words: [word])
@@ -51,6 +51,18 @@ struct GroupTranscriberTests {
             TimedText(start: AudioTime(seconds: 33), end: AudioTime(seconds: 34), text: "Next"),
         ])
         #expect(try await pipeline.transcribe(samples: []).isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func passesDropLoopsSettingToGroupRecognition(_ dropsRepetitionLoops: Bool) async throws {
+        let pipeline = TranscriptionPipeline(vadModel: nil, settings: .chickenRice) { _, drop in
+            drop ? nil : GroupTranscript(text: "Hello!")
+        }
+        var filter = SubtitleFilterSettings.none
+        filter.dropsRepetitionLoops = dropsRepetitionLoops
+        let samples = [Float](repeating: 1, count: AudioTime.sampleRate)
+        let cues = try await pipeline.transcribe(samples: samples, filter: filter)
+        #expect(cues.map(\.text) == (dropsRepetitionLoops ? [] : ["Hello!"]))
     }
 
     @Test func unavailableAlignmentKeepsTheTranscriptAndReportsTheAffectedWindow() async throws {
