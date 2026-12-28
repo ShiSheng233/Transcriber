@@ -225,6 +225,128 @@ struct MediaDecoderTests {
         #expect(abs(audio.duration.seconds - 2) < 0.07)
     }
 
+    /// late-audio.mkv and .mp4: 8 s of black picture with a 440 Hz tone
+    /// starting at 1.5 s (6 s long in the .mkv, 2 s in the .mp4):
+    /// `ffmpeg -f lavfi -i color=black:size=16x16:rate=1:duration=8
+    ///  -itsoffset 1.5 -f lavfi -i sine=frequency=440:sample_rate=16000:duration=6
+    ///  -map 0:v -map 1:a -c:v mpeg4 -c:a flac late-audio.mkv` (`-c:a aac` for .mp4)
+    @Test(arguments: ["late-audio.mkv", "late-audio.mp4"])
+    func padsAudioThatStartsAfterThePicture(fileName: String) throws {
+        let url = try Self.fixtureURL(fileName)
+        let audio = try MediaDecoder().decodeAudio(at: url)
+        let joined = try MediaDecoder(timestampHandling: .joinFrames).decodeAudio(at: url)
+
+        let silence = audio.samples.count - joined.samples.count
+        #expect(audio.samples == [Float](repeating: 0, count: max(silence, 0)) + joined.samples)
+        // The AAC priming frame is part of the .mp4's delay, so measure the tone.
+        let onset = try #require(audio.samples.firstIndex { abs($0) > 0.01 })
+        #expect(abs(AudioTime(samples: onset).seconds - 1.5) < 0.001)
+        #expect(audio.timestampJumps.isEmpty)
+    }
+
+    @Test func keepsTheLateStartInPiecesPrefetchAndRanges() async throws {
+        let url = try Self.fixtureURL("late-audio.mkv")
+        let decoder = MediaDecoder()
+        let whole = try decoder.decodeAudio(at: url)
+
+        var pieces: [[Float]] = []
+        try decoder.decodeAudio(at: url, chunkSize: 4_000) { pieces.append($0) }
+        #expect(pieces.flatMap { $0 } == whole.samples)
+        let disk = try #require(try decoder.prefetchAudio(at: url, memoryBudget: .zero))
+        #expect(try await disk.decodedAudio() == whole)
+
+        // Before the audio, across its start, and late enough to seek.
+        for (start, end) in [(0.0, 1.0), (1.0, 2.0), (2.5, 3.0), (5.0, 6.0)] {
+            let range = AudioTime(seconds: start)..<AudioTime(seconds: end)
+            #expect(try decoder.decodeAudio(at: url, in: range) == Array(whole.samples[range.lowerBound.samples..<range.upperBound.samples]))
+        }
+    }
+
+    /// long-delay.mkv: the tone starts 150 s after the one-frame picture.
+    /// `ffmpeg -f lavfi -i color=black:size=16x16:rate=1:duration=1
+    ///  -itsoffset 150 -f lavfi -i sine=frequency=440:sample_rate=16000:duration=1
+    ///  -map 0:v -map 1:a -c:v mpeg4 -c:a flac long-delay.mkv`
+    @Test func deliversALongDelayInPieces() async throws {
+        let url = try Self.fixtureURL("long-delay.mkv")
+        let decoder = MediaDecoder()
+        let whole = try decoder.decodeAudio(at: url)
+        let silence = AudioTime(seconds: 150).samples
+        #expect(whole.samples.count == silence + AudioTime(seconds: 1).samples)
+
+        var pieces: [[Float]] = []
+        try decoder.decodeAudio(at: url) { pieces.append($0) }
+        #expect(pieces.flatMap { $0 } == whole.samples)
+        #expect(pieces.map(\.count).max() == MediaDecoder.defaultChunkSize)
+
+        let disk = try #require(try decoder.prefetchAudio(at: url, memoryBudget: .zero))
+        #expect(try await disk.decodedAudio() == whole)
+        // A delay that only just overflows the memory budget spools to disk too.
+        let overflowing = try #require(try decoder.prefetchAudio(at: url, memoryBudget: AudioTime(seconds: 100)))
+        #expect(try await overflowing.decodedAudio() == whole)
+
+        for (start, end) in [(1.0, 2.0), (59.5, 60.5), (149.5, 150.5)] {
+            let range = AudioTime(seconds: start)..<AudioTime(seconds: end)
+            #expect(try decoder.decodeAudio(at: url, in: range) == Array(whole.samples[range.lowerBound.samples..<range.upperBound.samples]))
+        }
+    }
+
+    @Test(arguments: ["late-audio.mkv", "late-audio.mp4"])
+    func padsBothStereoChannelsOfLateAudio(fileName: String) throws {
+        let url = try Self.fixtureURL(fileName)
+        let joined = try MediaDecoder(timestampHandling: .joinFrames).decodeStereoAudio(at: url)
+        let decoder = MediaDecoder()
+        let padded = try decoder.decodeStereoAudio(at: url)
+        let silence = [Float](repeating: 0, count: try decoder.decodeAudio(at: url).samples.count - joined.left.count)
+        #expect(!silence.isEmpty)
+        #expect(padded.left == silence + joined.left)
+        #expect(padded.right == silence + joined.right)
+
+        var left: [Float] = []
+        var right: [Float] = []
+        _ = try decoder.decodeStereoAudio(at: url, chunkSize: 4_000) { chunk in
+            #expect(chunk.left.count == chunk.right.count)
+            left += chunk.left
+            right += chunk.right
+        }
+        #expect(left == padded.left)
+        #expect(right == padded.right)
+    }
+
+    /// oversized-delay.mkv: long-delay.mkv with `-itsoffset 301`.
+    @Test func rejectsADelayLongerThanThePaddingLimit() throws {
+        let url = try Self.fixtureURL("oversized-delay.mkv")
+        let decoder = MediaDecoder()
+        #expect(throws: MediaDecodingError.unsafeAudioTimestamp) { try decoder.decodeAudio(at: url) }
+        #expect(throws: MediaDecodingError.unsafeAudioTimestamp) {
+            try decoder.decodeAudio(at: url) { _ in Issue.record("Nothing is delivered") }
+        }
+        #expect(throws: MediaDecodingError.unsafeAudioTimestamp) { try decoder.decodeStereoAudio(at: url) }
+        for start in [1.0, 300.0] {
+            #expect(throws: MediaDecodingError.unsafeAudioTimestamp) {
+                try decoder.decodeAudio(at: url, in: AudioTime(seconds: start)..<AudioTime(seconds: start + 1))
+            }
+        }
+        #expect(try decoder.prefetchAudio(at: url) == nil)
+        #expect(try decoder.prefetchAudio(at: url, memoryBudget: .zero) == nil)
+        let joined = try MediaDecoder(timestampHandling: .joinFrames).decodeAudio(at: url)
+        #expect(joined.samples.count == AudioTime(seconds: 1).samples)
+    }
+
+    @Test func leadingSilenceAndHolesShareThePaddingLimit() throws {
+        try withSilentFrame { frame in
+            let resampler = AudioResampler(followsTimestamps: true)
+            let timeBase = AVRational(num: 1, den: 16_000)
+            var samples: [Float] = []
+            try resampler.countSilence(Int(AudioResampler.maximumTotalGapSamples) - 16_000)
+            frame.pointee.best_effort_timestamp = 0
+            try resampler.resample(frame, timeBase: timeBase, into: &samples)
+            frame.pointee.best_effort_timestamp = 3 * 16_000
+            #expect(throws: MediaDecodingError.unsafeAudioTimestamp) {
+                try resampler.resample(frame, timeBase: timeBase, into: &samples)
+            }
+        }
+    }
+
     @Test func smallTimestampJitterIsNotAJump() {
         var tracker = AudioTimestampTracker()
         #expect(tracker.jump(atFrameStartingAt: 0, durationSeconds: 0.064) == nil)

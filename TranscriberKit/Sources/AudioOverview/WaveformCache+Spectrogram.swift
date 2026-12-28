@@ -4,7 +4,7 @@ import TranscriberCore
 extension WaveformCache {
     static let spectrogramFileExtension = "spectrogram"
     /// Bumped when the spectrogram file layout or analysis changes; older files are ignored.
-    private static let spectrogramFormatVersion: UInt32 = 1
+    private static let spectrogramFormatVersion: UInt32 = 2
 
     public func spectrogram(for mediaURL: URL) -> Spectrogram? {
         contents(for: mediaURL, fileExtension: Self.spectrogramFileExtension).flatMap(Self.decodeSpectrogram)

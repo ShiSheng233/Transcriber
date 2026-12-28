@@ -17,13 +17,13 @@ final class AudioResampler {
     /// `aresample`'s `async=1`: fill and trim only, never stretch.
     private static let fillAndTrimOnly = 1.0
     private static let maximumGapSeconds: Int64 = 30
-    private static let maximumTotalGapSamples: Int64 = 5 * 60 * Int64(outputSampleRate)
+    static let maximumTotalGapSamples: Int64 = 5 * 60 * Int64(outputSampleRate)
     private static let gapInputByteBudget: Int64 = 16 * 1_024 * 1_024
     private static let maximumInternalSampleBytes = Int64(MemoryLayout<Double>.stride)
 
     private let followsTimestamps: Bool
-    private let channelCount: Int
-    private let maximumSamples: Int?
+    let channelCount: Int
+    let maximumSamples: Int?
     private var context: OpaquePointer?
     private var inputFormat: InputFormat?
     private var hasTimestamp = false
@@ -106,9 +106,15 @@ final class AudioResampler {
         if delayChange < 0 {
             accountForTrimmedSamples(-delayChange, inputRate: inputRate)
         } else if delayChange > 0 {
-            totalGapSamples += (delayChange + inputRate - 1) / inputRate
-            guard totalGapSamples <= Self.maximumTotalGapSamples else { throw MediaDecodingError.unsafeAudioTimestamp }
+            try countSilence(Int((delayChange + inputRate - 1) / inputRate))
         }
+    }
+
+    /// Counts padding toward the limit for one decode, including silence the
+    /// caller adds ahead of the first frame.
+    func countSilence(_ sampleCount: Int) throws(MediaDecodingError) {
+        totalGapSamples += Int64(sampleCount)
+        guard totalGapSamples <= Self.maximumTotalGapSamples else { throw .unsafeAudioTimestamp }
     }
 
     private func accountForTrimmedSamples(_ consumedTicks: Int64, inputRate: Int64) {
