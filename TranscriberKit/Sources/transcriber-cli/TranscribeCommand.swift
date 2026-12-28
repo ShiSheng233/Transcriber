@@ -1,4 +1,5 @@
 import ArgumentParser
+import AudioOverview
 import Foundation
 import JobQueue
 import LLMTranslation
@@ -25,6 +26,9 @@ struct TranscribeCommand: AsyncParsableCommand {
 
     @Option(help: "Comma-separated subtitle formats.")
     var formats: String = "srt,vtt,lrc"
+
+    @Flag(name: .long, help: "Estimate stereo L/R placement and emit spatial ASS positioning.")
+    var spatialAss = false
 
     @Option(help: "Write subtitles here instead of next to each input.")
     var outputDirectory: String?
@@ -167,10 +171,14 @@ struct TranscribeCommand: AsyncParsableCommand {
             if let llmModel {
                 (segments, originals) = try await refineWithLLM(segments, recognitionModel: recognitionModel, model: llmModel)
             }
+            if spatialAss && subtitleFormats.contains(.ass) {
+                let analyzer = StereoPanAnalyzer(timestampHandling: joinAudioFrames ? .joinFrames : .followTimestamps)
+                segments = try analyzer.analyze(mediaAt: inputURL, segments: segments)
+            }
 
             let directory = outputDirectory.map { URL(fileURLWithPath: $0) } ?? inputURL.deletingLastPathComponent()
             let outputs = try subtitleWriter.write(
-                segments, originals: originals, for: inputURL, to: directory, formats: subtitleFormats
+                segments, originals: originals, for: inputURL, to: directory, formats: subtitleFormats, spatialASS: spatialAss
             )
             for outputURL in outputs {
                 print("  wrote \(outputURL.path)")

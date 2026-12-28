@@ -6,7 +6,8 @@ struct BatchSubtitleWriter {
     private var reservedPaths: Set<String> = []
 
     mutating func write(
-        _ segments: [TimedText], originals: [String?], for input: URL, to directory: URL, formats: [SubtitleFormat]
+        _ segments: [TimedText], originals: [String?], for input: URL, to directory: URL, formats: [SubtitleFormat],
+        spatialASS: Bool = false
     ) throws -> [URL] {
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -24,7 +25,7 @@ struct BatchSubtitleWriter {
                number == 1 || !outputs.contains(where: { fileManager.fileExists(atPath: $0.path) }) {
                 reservedPaths.formUnion(paths)
                 for (format, output) in zip(formats, outputs) {
-                    try SubtitleRenderer.render(segments, as: format, originals: originals)
+                    try SubtitleRenderer.render(segments, as: format, originals: originals, spatialASS: spatialASS)
                         .write(to: output, atomically: true, encoding: .utf8)
                 }
                 return outputs

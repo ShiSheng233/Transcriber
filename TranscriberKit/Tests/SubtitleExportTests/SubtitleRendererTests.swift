@@ -75,6 +75,37 @@ struct SubtitleRendererTests {
         #expect(rendered.contains(",,你好\\N{\\rOriginal}こんにちは\n"))
     }
 
+    @Test func spatialASSAddsStylesAndMovesOnlyMovingCues() {
+        func cue(_ text: String, _ placement: SpatialPlacement?) -> TimedText {
+            TimedText(start: .zero, end: AudioTime(seconds: 1), text: text, spatialPlacement: placement)
+        }
+        let segments = [
+            cue("Left cue", .init(startPan: -1, endPan: -1, earChannel: .left)),
+            cue("Right cue", .init(startPan: 1, endPan: 1, earChannel: .right)),
+            cue("Dual cue", .init(startPan: 0, endPan: 0, earChannel: .dual)),
+            cue("Center cue", .init(startPan: 0, endPan: 0, earChannel: .center)),
+            cue("{Moving}", .init(startPan: -1, endPan: 1, earChannel: .left)),
+            cue("No placement", nil),
+        ]
+        let rendered = SubtitleRenderer.render(segments, as: .ass, spatialASS: true)
+        #expect(rendered.split(separator: "\n").first { $0.hasPrefix("Style: Left,") }?.hasSuffix(",1,40,40,48,1") == true)
+        #expect(rendered.split(separator: "\n").first { $0.hasPrefix("Style: Right,") }?.hasSuffix(",3,40,40,48,1") == true)
+        #expect(rendered.contains(",Left,,0,0,0,,Left cue\n"))
+        #expect(rendered.contains(",Right,,0,0,0,,Right cue\n"))
+        #expect(rendered.contains(",Default,,0,0,0,,Dual cue\n"))
+        #expect(rendered.contains(",Default,,0,0,0,,Center cue\n"))
+        #expect(rendered.contains(",Default,,0,0,0,,{\\move(480,1032,1440,1032)}｛Moving｝\n"))
+        #expect(rendered.contains(",Default,,0,0,0,,No placement\n"))
+
+        let plain = SubtitleRenderer.render(segments, as: .ass)
+        #expect(plain == SubtitleRenderer.render(segments, as: .ass, spatialASS: false))
+        #expect(plain == SubtitleRenderer.render(segments.map { cue($0.text, nil) }, as: .ass))
+        #expect(!plain.contains("Style: Left,"))
+        #expect(!plain.contains("Style: Right,"))
+        #expect(!plain.contains("\\move"))
+        #expect(SubtitleRenderer.render(segments, as: .srt, spatialASS: true) == SubtitleRenderer.render(segments, as: .srt))
+    }
+
     private static func segments() throws -> [TimedText] {
         let url = try #require(Bundle.module.url(forResource: "segments", withExtension: "json", subdirectory: "Fixtures"))
         return try JSONDecoder().decode([Segment].self, from: Data(contentsOf: url)).map {

@@ -50,11 +50,13 @@ final class JobDetailViewController: NSViewController {
     private var displayedPlayerURL: URL?
     /// Video needs room for the picture; audio only the control bar.
     private static let audioPlayerHeight: CGFloat = 64
+    private static let audioSpatialPlayerHeight: CGFloat = 144
     private lazy var playerMinimumHeight = playerView.heightAnchor.constraint(greaterThanOrEqualToConstant: 160)
     /// What the top of the split view shows.
     private enum TopArea: Equatable {
         case video
         case audioControls
+        case audioSpatial
         case waveform
     }
 
@@ -71,6 +73,9 @@ final class JobDetailViewController: NSViewController {
         super.init(nibName: nil, bundle: nil)
         editorView.onUserSelectedLine = { [weak self] index in
             self?.seekToLine(index)
+        }
+        editorView.onSpatialEditBoxChanged = { [weak self] in
+            self?.render()
         }
         waveformView.onSeek = { [weak self] time in
             self?.seek(to: time.seconds)
@@ -191,6 +196,7 @@ final class JobDetailViewController: NSViewController {
         let height = switch topArea {
         case .video: (splitView.bounds.height * 0.55).rounded()
         case .audioControls: Self.audioPlayerHeight
+        case .audioSpatial: Self.audioSpatialPlayerHeight
         case .waveform: Self.waveformHeight
         }
         if splitView.arrangedSubviews.count == 2 {
@@ -242,7 +248,17 @@ final class JobDetailViewController: NSViewController {
         modeBar.isHidden = !viewModel.hasSelection || (modeControl.isHidden && frameLabel.isHidden)
         modeControl.selectedSegment = viewModel.subtitleMode == .translate ? 1 : 0
         editorView.setPlaceholder(viewModel.subtitlesPlaceholder)
-        subtitleOverlay.text = viewModel.isAudioOnly ? nil : viewModel.currentSubtitle
+        let spatial = viewModel.isSpatialStageEnabled
+        let previewIndex = spatial && viewModel.showsVideo ? viewModel.editor.playingIndex : nil
+        let showsPreviewText = editorView.setSpatialPreview(
+            enabled: spatial && viewModel.showsVideo, cueIndex: previewIndex
+        )
+        subtitleOverlay.setSubtitle(
+            showsPreviewText && (!viewModel.isAudioOnly || spatial) ? viewModel.currentSubtitle : nil,
+            spatialPlacement: viewModel.currentSpatialPlacement,
+            panPosition: viewModel.currentSpatialPan,
+            isSpatialEnabled: spatial
+        )
         editorView.setActionBarVisible(viewModel.showsEditingTools)
         renderDisplayLink()
     }
@@ -270,14 +286,16 @@ final class JobDetailViewController: NSViewController {
             nil
         } else if viewModel.showsWaveform {
             .waveform
+        } else if viewModel.isAudioOnly {
+            viewModel.isSpatialStageEnabled ? .audioSpatial : .audioControls
         } else {
-            viewModel.isAudioOnly ? .audioControls : .video
+            .video
         }
         guard topArea != displayedTopArea || (topArea != nil) != (splitView.arrangedSubviews.count == 2) else { return }
         displayedTopArea = topArea
         let topView: NSView? = switch topArea {
         case .waveform: waveformView
-        case .video, .audioControls: playerView
+        case .video, .audioControls, .audioSpatial: playerView
         case nil: nil
         }
         let currentTop = splitView.arrangedSubviews.count == 2 ? splitView.arrangedSubviews[0] : nil
@@ -292,7 +310,11 @@ final class JobDetailViewController: NSViewController {
             }
         }
         guard let topArea else { return }
-        playerMinimumHeight.constant = topArea == .audioControls ? Self.audioPlayerHeight : 160
+        playerMinimumHeight.constant = switch topArea {
+        case .audioControls: Self.audioPlayerHeight
+        case .audioSpatial: Self.audioSpatialPlayerHeight
+        case .video, .waveform: 160
+        }
         // When the window resizes, the lower holding priority grows: the
         // picture for video, the subtitle list for audio and the waveform.
         let topHolds = topArea != .video
