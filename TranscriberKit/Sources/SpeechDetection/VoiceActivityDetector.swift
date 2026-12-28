@@ -12,6 +12,10 @@ public struct VoiceActivityDetector: Sendable {
 
     /// Spans in sample positions of `samples`, which must be 16 kHz mono.
     public func speechSpans(in samples: [Float]) throws -> [SpeechSpan] {
+        try speechSpans(in: samples, settings: settings)
+    }
+
+    public func speechSpans(in samples: [Float], settings: VADSettings) throws -> [SpeechSpan] {
         let probabilities = try model.frameProbabilities(for: samples)
         return SpeechSegmenter.speechSpans(in: probabilities, settings: settings)
     }

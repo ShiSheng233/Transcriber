@@ -47,6 +47,9 @@ struct TranscribeCommand: AsyncParsableCommand {
     @Option(help: "Whisper chunks decoded at the same time.")
     var concurrency: Int = TranscriptionPipeline.Settings.chickenRice.concurrentChunkCount
 
+    @Flag(help: "Retry a timestamped Whisper chunk once with shorter speech spans if its subtitles are missing or bunched up.")
+    var retryCollapsedChunks = false
+
     @Option(help: "LLM model id: polishes or translates the output, as the model's llm_mode says.")
     var llmModel: String?
 
@@ -207,7 +210,8 @@ struct TranscribeCommand: AsyncParsableCommand {
             backend: whisperBackend,
             decoder: FallbackDecoder(windowDecoder: WindowDecoder(tokenizer: tokenizer, settings: decoding))
         )
-        let settings = TranscriptionPipeline.Settings(model: recognitionModel, concurrentChunkCount: concurrency)
+        var settings = TranscriptionPipeline.Settings(model: recognitionModel, concurrentChunkCount: concurrency)
+        if retryCollapsedChunks { settings.alignmentSentinel = .default }
         return TranscriptionPipeline(vadModel: vadModel, segmentGenerator: segmentGenerator, settings: settings)
     }
 
