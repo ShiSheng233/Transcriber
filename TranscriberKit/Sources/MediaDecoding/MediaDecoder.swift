@@ -221,7 +221,7 @@ public struct MediaDecoder: Sendable {
         var framePointer: UnsafeMutablePointer<AVFrame>? = frame
         defer { av_frame_free(&framePointer) }
 
-        while av_read_frame(input.formatContext, packet) >= 0 {
+        while try Self.didReadPacket(av_read_frame(input.formatContext, packet)) {
             defer { av_packet_unref(packet) }
             try Task.checkCancellation()
             guard packet.pointee.stream_index == input.audioStreamIndex else {
@@ -234,6 +234,14 @@ public struct MediaDecoder: Sendable {
 
         // A nil packet drains the decoder's delayed frames.
         _ = try decode(nil, with: input.codecContext, frame: frame, consume: consume)
+    }
+
+    static func didReadPacket(_ status: Int32) throws(MediaDecodingError) -> Bool {
+        if status == FFmpegError.endOfFile.code { return false }
+        guard status >= 0 else {
+            throw .decodingFailed(FFmpegError(code: status))
+        }
+        return true
     }
 
     /// What decoding has produced so far.
