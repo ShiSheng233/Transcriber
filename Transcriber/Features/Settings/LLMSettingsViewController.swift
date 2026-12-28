@@ -11,15 +11,20 @@ final class LLMSettingsViewController: SettingsPaneViewController {
     private let baseURLField = NSTextField()
     private let apiKeyField = NSSecureTextField()
     private let apiKeyDescription = SettingsForm.descriptionLabel()
-    private var getKeyButton: NSButton?
+    private lazy var getKeyButton = NSButton(title: String(localized: "Get a Key…"), target: self, action: #selector(openKeyPage(_:)))
     /// Editable: any model id the server accepts, listed or not.
     private let modelBox = NSComboBox()
     private let modelStatusLabel = SettingsForm.descriptionLabel()
+    private lazy var refreshButton = NSButton(
+        image: NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: String(localized: "Refresh")) ?? NSImage(),
+        target: self, action: #selector(refreshModels(_:))
+    )
     private let languageBox = NSComboBox()
     private let keepsOriginalSwitch = NSSwitch()
     private let proofreadSwitch = NSSwitch()
     private let removesHallucinationsSwitch = NSSwitch()
     private let glossaryView = NSTextView()
+    private var dependentSections: [NSView] = []
 
     override func makeForm() -> NSView {
         enabledSwitch.target = self
@@ -39,8 +44,6 @@ final class LLMSettingsViewController: SettingsPaneViewController {
         apiKeyField.target = self
         apiKeyField.action = #selector(apiKeyChanged(_:))
         apiKeyField.delegate = self
-        let getKeyButton = NSButton(title: String(localized: "Get a Key…"), target: self, action: #selector(openKeyPage(_:)))
-        self.getKeyButton = getKeyButton
         let apiKeyControls = SettingsForm.fieldGroup(apiKeyField, buttons: [getKeyButton])
 
         modelBox.completes = true
@@ -49,10 +52,6 @@ final class LLMSettingsViewController: SettingsPaneViewController {
         modelBox.action = #selector(modelChanged(_:))
         modelBox.delegate = self
         modelBox.placeholderString = String(localized: "Model id")
-        let refreshButton = NSButton(
-            image: NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: String(localized: "Refresh")) ?? NSImage(),
-            target: self, action: #selector(refreshModels(_:))
-        )
         refreshButton.bezelStyle = .accessoryBarAction
         let modelControls = SettingsForm.fieldGroup(modelBox, buttons: [refreshButton])
 
@@ -79,28 +78,28 @@ final class LLMSettingsViewController: SettingsPaneViewController {
         glossaryScroll.heightAnchor.constraint(equalToConstant: 96).isActive = true
         glossaryScroll.widthAnchor.constraint(equalToConstant: SettingsForm.pageWidth - 64).isActive = true
 
-        return SettingsForm.page([
-            SettingsForm.section(String(localized: "Language Model"), rows: [
-                SettingsForm.row(String(localized: "Improve subtitles"), description: String(localized: "Polish Chinese or translate Japanese"), control: enabledSwitch),
-            ], footer: String(localized: "Runs after transcription. Timing never changes.")),
-            SettingsForm.section(String(localized: "Correction"), rows: [
-                SettingsForm.row(String(localized: "Fix recognition mistakes"), description: String(localized: "Correct the Japanese while translating it"), control: proofreadSwitch),
-                SettingsForm.row(String(localized: "Remove invented lines"), description: String(localized: "Outros, credits and loops that were never said"), control: removesHallucinationsSwitch),
-            ], footer: String(localized: "Corrections come in the same request as the translation and replace the recognized Japanese. Lines the speech model was unsure of are checked with extra care; removed lines are listed in the Activity window.")),
-            SettingsForm.section(String(localized: "Service"), rows: [
-                SettingsForm.row(String(localized: "Provider"), control: providerPopUp),
-                SettingsForm.row(String(localized: "Base URL"), control: SettingsForm.field(baseURLField)),
-                SettingsForm.row(String(localized: "API key"), descriptionLabel: apiKeyDescription, control: apiKeyControls),
-                SettingsForm.row(String(localized: "Model"), descriptionLabel: modelStatusLabel, control: modelControls),
-            ], footer: String(localized: "Any OpenAI-compatible API. OpenRouter lists only models with structured output.")),
-            SettingsForm.section(String(localized: "Translation"), rows: [
-                SettingsForm.row(String(localized: "Translate into"), description: String(localized: "When the LLM translates"), control: SettingsForm.field(languageBox)),
-                SettingsForm.row(String(localized: "Bilingual subtitles"), description: String(localized: "The original under each translated line"), control: keepsOriginalSwitch),
-            ], footer: String(localized: "Applies to every format: a second line in SRT, VTT and TXT, a smaller grey line in ASS, a second lyric at the same time in LRC. The editor shows the translation only.")),
-            SettingsForm.section(String(localized: "Glossary"), rows: [
-                SettingsForm.row(control: glossaryScroll),
-            ], footer: String(localized: "One per line: source = translation")),
-        ])
+        let languageModelSection = SettingsForm.section(String(localized: "Language Model"), rows: [
+            SettingsForm.row(String(localized: "Improve subtitles"), description: String(localized: "Polish Chinese or translate Japanese"), control: enabledSwitch),
+        ], footer: String(localized: "Runs after transcription. Timing never changes."))
+        let correctionSection = SettingsForm.section(String(localized: "Correction"), rows: [
+            SettingsForm.row(String(localized: "Fix recognition mistakes"), description: String(localized: "Correct the Japanese while translating it"), control: proofreadSwitch),
+            SettingsForm.row(String(localized: "Remove invented lines"), description: String(localized: "Outros, credits and loops that were never said"), control: removesHallucinationsSwitch),
+        ], footer: String(localized: "Corrections come in the same request as the translation and replace the recognized Japanese. Lines the speech model was unsure of are checked with extra care; removed lines are listed in the Activity window."))
+        let serviceSection = SettingsForm.section(String(localized: "Service"), rows: [
+            SettingsForm.row(String(localized: "Provider"), control: providerPopUp),
+            SettingsForm.row(String(localized: "Base URL"), control: SettingsForm.field(baseURLField)),
+            SettingsForm.row(String(localized: "API key"), descriptionLabel: apiKeyDescription, control: apiKeyControls),
+            SettingsForm.row(String(localized: "Model"), descriptionLabel: modelStatusLabel, control: modelControls),
+        ], footer: String(localized: "Any OpenAI-compatible API. OpenRouter lists only models with structured output."))
+        let translationSection = SettingsForm.section(String(localized: "Translation"), rows: [
+            SettingsForm.row(String(localized: "Translate into"), description: String(localized: "When the LLM translates"), control: SettingsForm.field(languageBox)),
+            SettingsForm.row(String(localized: "Bilingual subtitles"), description: String(localized: "The original under each translated line"), control: keepsOriginalSwitch),
+        ], footer: String(localized: "Applies to every format: a second line in SRT, VTT and TXT, a smaller grey line in ASS, a second lyric at the same time in LRC. The editor shows the translation only."))
+        let glossarySection = SettingsForm.section(String(localized: "Glossary"), rows: [
+            SettingsForm.row(control: glossaryScroll),
+        ], footer: String(localized: "One per line: source = translation"))
+        dependentSections = [correctionSection, serviceSection, translationSection]
+        return SettingsForm.page([languageModelSection] + dependentSections + [glossarySection])
     }
 
     override func viewDidAppear() {
@@ -113,6 +112,16 @@ final class LLMSettingsViewController: SettingsPaneViewController {
     override func render() {
         let llm = viewModel.settings.llm
         enabledSwitch.state = llm.isEnabled ? .on : .off
+        let dependentControls: [NSControl] = [
+            proofreadSwitch, removesHallucinationsSwitch, providerPopUp, baseURLField, apiKeyField,
+            getKeyButton, modelBox, refreshButton, languageBox, keepsOriginalSwitch,
+        ]
+        for control in dependentControls {
+            control.isEnabled = llm.isEnabled
+        }
+        for section in dependentSections {
+            section.alphaValue = llm.isEnabled ? 1 : 0.6
+        }
         keepsOriginalSwitch.state = llm.keepsOriginalLine ? .on : .off
         proofreadSwitch.state = llm.proofreadsTranscript ? .on : .off
         removesHallucinationsSwitch.state = llm.removesHallucinations ? .on : .off
@@ -128,7 +137,7 @@ final class LLMSettingsViewController: SettingsPaneViewController {
         apiKeyDescription.stringValue = viewModel.apiKeyProblem ?? String(localized: "Stored in Keychain")
         apiKeyDescription.textColor = viewModel.apiKeyProblem == nil ? .secondaryLabelColor : .systemRed
         baseURLField.contentType = .URL
-        getKeyButton?.isHidden = provider.keysPage == nil
+        getKeyButton.isHidden = provider.keysPage == nil
         if languageBox.currentEditor() == nil {
             languageBox.stringValue = llm.targetLanguage
         }
