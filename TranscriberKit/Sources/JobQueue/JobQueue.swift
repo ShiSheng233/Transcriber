@@ -228,7 +228,7 @@ public actor JobQueue {
     }
 
     /// Transcribes the file with `model` instead: a waiting job switches, a
-    /// finished one goes back to the queue (its files are written again).
+    /// finished one goes back to the queue and exports to new files.
     public func changeModel(of jobID: UUID, to model: RecognitionModel) {
         guard canChangeModel(of: jobID), let index = jobs.firstIndex(where: { $0.id == jobID }) else {
             return
@@ -575,9 +575,8 @@ public actor JobQueue {
         publish()
     }
 
-    /// Files the listed jobs read or wrote, which no other job may replace.
-    /// A job made again or removed gives its names back, so its files are
-    /// written over as before.
+    /// Paths held by listed jobs. New exports also skip files already on disk,
+    /// even after the job that created them leaves the queue.
     var reservedPaths: Set<String> {
         Set(jobs.flatMap { [$0.sourceURL] + $0.outputURLs + $0.pendingOutputURLs }.map(SubtitleFileWriter.pathKey))
     }

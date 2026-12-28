@@ -201,7 +201,7 @@ final class MainWindowController: NSWindowController {
         alert.messageText = count == 1
             ? String(localized: "This File Already Has Subtitles")
             : String(localized: "\(count) Files Already Have Subtitles")
-        alert.informativeText = String(localized: "Open the existing subtitles (such as \(example?.lastPathComponent ?? "")) to edit or translate them, or transcribe the audio again?")
+        alert.informativeText = String(localized: "Open the existing subtitles (such as \(example?.lastPathComponent ?? "")) to edit or translate them. Transcribe Again keeps those files and adds a number to the new filenames if the names are already in use.")
         alert.addButton(withTitle: String(localized: "Edit Subtitles"))
         alert.addButton(withTitle: String(localized: "Translate Subtitles"))
         alert.addButton(withTitle: String(localized: "Transcribe Again"))
