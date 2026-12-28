@@ -276,7 +276,7 @@ final class MainWindowController: NSWindowController {
         // others are not audiovisual content to the system and would be dimmed.
         let extensions = FileIntake.mediaExtensions.union(["srt", "vtt"])
         panel.allowedContentTypes = [.audiovisualContent, .folder] + extensions.sorted().compactMap { UTType(filenameExtension: $0) }
-        panel.message = String(localized: "Choose audio or video files to transcribe, subtitle files (SRT, VTT) to translate, or folders.")
+        panel.message = String(localized: "Choose audio or video to transcribe, SRT or VTT subtitles to edit, or a folder to scan.")
         panel.beginSheetModal(for: window) { [queueViewModel] response in
             if response == .OK {
                 queueViewModel.addFiles(panel.urls)
