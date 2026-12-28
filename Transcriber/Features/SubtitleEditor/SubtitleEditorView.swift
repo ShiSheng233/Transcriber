@@ -142,7 +142,7 @@ final class SubtitleEditorView: NSView {
 
     private func updateSpatialRows() {
         let previous = [rowWithPreviewText, rowWithEditBox]
-        editBox.isHidden = usesSpatialPreview && !hasOpenedSpatialEditBox
+        editBox.isHidden = usesSpatialPreview && !hasOpenedSpatialEditBox && findBar.isHidden
         rowWithEditBox = usesSpatialPreview && !editBox.isHidden ? viewModel.activeIndex : nil
         rowWithPreviewText = usesSpatialPreview && spatialCueIndex != rowWithEditBox ? spatialCueIndex : nil
         let current = [rowWithPreviewText, rowWithEditBox]
@@ -156,6 +156,8 @@ final class SubtitleEditorView: NSView {
     func showFindBar() {
         qaBar.isHidden = true
         findBar.isHidden = false
+        updateSpatialRows()
+        onSpatialEditBoxChanged()
         findBar.refresh()
         layoutSubtreeIfNeeded()
         findBar.focus()
@@ -165,6 +167,8 @@ final class SubtitleEditorView: NSView {
         findBar.isHidden = true
         viewModel.clearSearchMatch()
         window?.makeFirstResponder(tableView)
+        updateSpatialRows()
+        onSpatialEditBoxChanged()
     }
 
     func showQAReview() {
@@ -533,7 +537,7 @@ extension SubtitleEditorView: NSTableViewDataSource, NSTableViewDelegate {
         case Column.end:
             cell.configure(text: inEditBox ? "" : rowData.end, role: .time, alignment: .right, isOverlapping: overlapping)
         case Column.duration:
-            cell.configure(text: inEditBox ? "" : rowData.duration, role: .time, alignment: .right)
+            cell.configure(text: rowData.duration, role: .time, alignment: .right)
         case Column.speed:
             cell.configure(text: rowData.charactersPerSecond, role: .time, alignment: .right, readingSpeedWarning: rowData.readingSpeedWarning)
         default:
