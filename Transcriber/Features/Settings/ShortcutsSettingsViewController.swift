@@ -126,7 +126,25 @@ final class ShortcutsSettingsViewController: NSViewController {
         shownSections = sections
         sectionStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for section in sections {
-            let rows = section.shortcuts.map { SettingsForm.row($0.name, control: ShortcutLabel($0)) }
+            let gesturesByName = Dictionary(grouping: section.shortcuts.filter { $0.gesture != nil }, by: \.name)
+            var listedGestures: Set<String> = []
+            let rows = section.shortcuts.compactMap { shortcut -> NSView? in
+                guard shortcut.gesture != nil,
+                      let alternatives = gesturesByName[shortcut.name], alternatives.count > 1 else {
+                    return SettingsForm.row(shortcut.name, control: ShortcutLabel(shortcut))
+                }
+                guard listedGestures.insert(shortcut.name).inserted else { return nil }
+                let labels = NSStackView()
+                labels.alignment = .centerY
+                labels.spacing = 6
+                for (index, alternative) in alternatives.enumerated() {
+                    if index > 0 {
+                        labels.addArrangedSubview(NSTextField(labelWithString: String(localized: "or")))
+                    }
+                    labels.addArrangedSubview(ShortcutLabel(alternative))
+                }
+                return SettingsForm.row(shortcut.name, control: labels)
+            }
             let view = SettingsForm.section(section.title, rows: rows, footer: section.footer)
             sectionStack.addArrangedSubview(view)
             view.widthAnchor.constraint(equalTo: sectionStack.widthAnchor, constant: -2 * SettingsForm.pageInset).isActive = true

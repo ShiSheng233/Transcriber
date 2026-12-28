@@ -5,11 +5,6 @@ final class JobQueueViewController: NSViewController {
     private let viewModel: JobQueueViewModel
     private let statusBar: ActivityStatusBar
     private let tableView = JobListTableView()
-    private let emptyState = EmptyStateView(
-        symbolName: "waveform.badge.plus",
-        title: String(localized: "No Files"),
-        message: ""  // the pane beside it says what to add
-    )
     private var binder: ObservationBinder?
     private var displayedRows: [JobQueueViewModel.Row] = []
     private var displayedAnnotations: [UUID: JobCellView.Annotation] = [:]
@@ -52,13 +47,11 @@ final class JobQueueViewController: NSViewController {
         scrollView.drawsBackground = false
         scrollView.translatesAutoresizingMaskIntoConstraints = false
 
-        emptyState.translatesAutoresizingMaskIntoConstraints = false
         statusBar.translatesAutoresizingMaskIntoConstraints = false
 
         let container = FileDropView()
         container.onDrop = { [viewModel] urls in viewModel.addFiles(urls) }
         container.addSubview(scrollView)
-        container.addSubview(emptyState)
         container.addSubview(statusBar)
         NSLayoutConstraint.activate([
             scrollView.topAnchor.constraint(equalTo: container.topAnchor),
@@ -68,10 +61,6 @@ final class JobQueueViewController: NSViewController {
             statusBar.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            emptyState.topAnchor.constraint(equalTo: container.topAnchor),
-            emptyState.bottomAnchor.constraint(equalTo: statusBar.topAnchor),
-            emptyState.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            emptyState.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             container.widthAnchor.constraint(greaterThanOrEqualToConstant: 260),
         ])
         view = container
@@ -85,7 +74,6 @@ final class JobQueueViewController: NSViewController {
     private func render() {
         let rows = viewModel.rows
         let selectedID = viewModel.selectedJobID
-        emptyState.isHidden = !rows.isEmpty
         let annotations = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, annotation(for: $0.id)) })
         let isUnchanged = rows == displayedRows && annotations == displayedAnnotations
         let sameJobs = rows.map(\.id) == displayedRows.map(\.id)
@@ -121,7 +109,7 @@ final class JobQueueViewController: NSViewController {
         let activity: String? = if viewModel.retranscribingJobIDs.contains(jobID) {
             String(localized: "Transcribing lines again…")
         } else if viewModel.retranslatingJobIDs.contains(jobID) {
-            String(localized: "Asking the language model…")
+            String(localized: "Updating with LLM…")
         } else {
             nil
         }
@@ -137,7 +125,6 @@ final class JobQueueViewController: NSViewController {
         guard window.attachedSheet == nil else { return }
         let alert = NSAlert()
         alert.messageText = String(localized: "Save the changes to “\(row.fileName)” before removing it?")
-        alert.informativeText = String(localized: "Your edits are lost if you don't save them.")
         alert.addButton(withTitle: String(localized: "Save"))
         alert.addButton(withTitle: String(localized: "Cancel"))
         alert.addButton(withTitle: String(localized: "Don't Save")).hasDestructiveAction = true

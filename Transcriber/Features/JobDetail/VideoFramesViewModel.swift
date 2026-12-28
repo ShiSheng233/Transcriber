@@ -40,7 +40,7 @@ final class VideoFramesViewModel {
     var unavailableReason: String? {
         switch availability {
         case .available: nil
-        case .notRead: String(localized: "Show the video or turn on Timing Mode to read its keyframes.")
+        case .notRead: String(localized: "Show video or turn on Timing Mode to load keyframes.")
         case .reading: String(localized: "Reading the video's frames…")
         case .noVideo: String(localized: "This file has no video.")
         case .failed: String(localized: "The video's frames could not be read.")
