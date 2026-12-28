@@ -135,6 +135,7 @@ struct TranscribeCommand: AsyncParsableCommand {
                 fixesTiming: fixTiming
             )
         )
+        var subtitleWriter = BatchSubtitleWriter()
         for input in inputs {
             let inputURL = URL(fileURLWithPath: input)
             let start = ContinuousClock.now
@@ -165,11 +166,10 @@ struct TranscribeCommand: AsyncParsableCommand {
             }
 
             let directory = outputDirectory.map { URL(fileURLWithPath: $0) } ?? inputURL.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let stem = inputURL.deletingPathExtension().lastPathComponent
-            for format in subtitleFormats {
-                let outputURL = directory.appendingPathComponent("\(stem).\(format.fileExtension)")
-                try SubtitleRenderer.render(segments, as: format, originals: originals).write(to: outputURL, atomically: true, encoding: .utf8)
+            let outputs = try subtitleWriter.write(
+                segments, originals: originals, for: inputURL, to: directory, formats: subtitleFormats
+            )
+            for outputURL in outputs {
                 print("  wrote \(outputURL.path)")
             }
         }
