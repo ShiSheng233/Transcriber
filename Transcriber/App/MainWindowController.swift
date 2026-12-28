@@ -28,7 +28,7 @@ final class MainWindowController: NSWindowController {
     private lazy var spellingCheckSheet = SpellingCheckSheet(editor: detailViewModel.editor) { [detailViewController] index in
         detailViewController.seekToLine(index)
     }
-    private let openSettings: () -> Void
+    private let openSettings: (SettingsWindowController.Pane) -> Void
     private var binder: ObservationBinder?
     private lazy var modelPopUp: NSPopUpButton = {
         let popUp = NSPopUpButton()
@@ -44,7 +44,7 @@ final class MainWindowController: NSWindowController {
         waveformLoader: WaveformLoader,
         spellChecker: any SpellChecking,
         videoFramesLoader: VideoFramesLoader,
-        openSettings: @escaping () -> Void,
+        openSettings: @escaping (SettingsWindowController.Pane) -> Void,
         showActivity: @escaping () -> Void
     ) {
         self.queueViewModel = queueViewModel
@@ -233,7 +233,7 @@ final class MainWindowController: NSWindowController {
         alert.addButton(withTitle: String(localized: "Cancel"))
         alert.beginSheetModal(for: window) { [weak self] response in
             if response == .alertFirstButtonReturn {
-                self?.openSettings()
+                self?.openSettings(.llm)
             }
         }
     }
@@ -258,7 +258,7 @@ final class MainWindowController: NSWindowController {
         alert.beginSheetModal(for: window) { [weak self] response in
             self?.queueViewModel.dismissMissingModels()
             if response == .alertFirstButtonReturn {
-                self?.openSettings()
+                self?.openSettings(.models)
             }
         }
     }

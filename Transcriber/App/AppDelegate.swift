@@ -25,7 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             waveformLoader: environment.waveformLoader,
             spellChecker: environment.spellChecker,
             videoFramesLoader: environment.videoFramesLoader,
-            openSettings: { [weak self] in self?.showSettings(nil) },
+            openSettings: { [weak self] pane in self?.showSettings(pane: pane) },
             showActivity: { [weak self] in self?.showActivity(nil) }
         )
         windowController.showWindow(nil)
@@ -171,6 +171,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func showSettings(_ sender: Any?) {
+        showSettings(pane: nil)
+    }
+
+    private func showSettings(pane: SettingsWindowController.Pane?) {
         if settingsWindowController == nil {
             settingsWindowController = SettingsWindowController(
                 viewModel: SettingsViewModel(
@@ -181,6 +185,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             settingsWindowController?.window?.center()  // later it stays where it was put
         }
         environment.modelLibrary.reload()  // pick up models installed since the last look
+        if let pane {
+            settingsWindowController?.selectPane(pane)
+        }
         settingsWindowController?.showWindow(nil)
     }
 }
