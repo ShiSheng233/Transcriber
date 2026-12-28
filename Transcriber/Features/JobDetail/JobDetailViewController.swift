@@ -25,12 +25,15 @@ final class JobDetailViewController: NSViewController {
     private let player = AVPlayer()
     let editorView: SubtitleEditorView
     private let waveformView: WaveformView
-    /// Moves the waveform's playhead every frame while timing mode is on.
+    /// Moves the waveform's playhead and the frame number every screen
+    /// refresh while the video or the waveform is shown.
     private var displayLink: CADisplayLink?
     private let modeControl = NSSegmentedControl(
         labels: [String(localized: "Edit"), String(localized: "Translate")], trackingMode: .selectOne, target: nil, action: nil
     )
     private let modeBar = NSStackView()
+    /// The number of the video frame at the playhead.
+    private let frameLabel = NSTextField(labelWithString: "")
     let issueBanner = JobIssueBanner()
     /// Pauses at the end of the line being played by Play Line.
     private var lineEndObserver: Any?
@@ -132,6 +135,10 @@ final class JobDetailViewController: NSViewController {
         modeControl.segmentStyle = .automatic
         modeControl.setToolTip(String(localized: "Translate writes a new file next to this one; the original stays."), forSegment: 1)
         modeBar.setViews([modeControl], in: .leading)
+        frameLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        frameLabel.textColor = .secondaryLabelColor
+        frameLabel.isHidden = true
+        modeBar.setViews([frameLabel], in: .trailing)
         modeBar.edgeInsets = NSEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
         let content = NSStackView(views: [modeBar, issueBanner, splitView])
         content.orientation = .vertical
@@ -200,7 +207,7 @@ final class JobDetailViewController: NSViewController {
 
     override func viewDidAppear() {
         super.viewDidAppear()
-        renderWaveform()
+        renderDisplayLink()
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { [weak self] time in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -227,15 +234,32 @@ final class JobDetailViewController: NSViewController {
         audioBackdrop.isHidden = !viewModel.isAudioOnly
         playerNote.textColor = viewModel.isAudioOnly ? .secondaryLabelColor : .white
         renderTopArea()
+        renderFrameLabel()
         emptyState.isHidden = viewModel.hasSelection
         renderEmptyState()
         splitView.isHidden = !viewModel.hasSelection
-        modeBar.isHidden = !viewModel.hasSelection || viewModel.subtitleMode == nil
+        modeControl.isHidden = viewModel.subtitleMode == nil
+        modeBar.isHidden = !viewModel.hasSelection || (modeControl.isHidden && frameLabel.isHidden)
         modeControl.selectedSegment = viewModel.subtitleMode == .translate ? 1 : 0
         editorView.setPlaceholder(viewModel.subtitlesPlaceholder)
         subtitleOverlay.text = viewModel.isAudioOnly ? nil : viewModel.currentSubtitle
         editorView.setActionBarVisible(viewModel.showsEditingTools)
-        renderWaveform()
+        renderDisplayLink()
+    }
+
+    /// Where the picture is: the player's own time while it plays, since the
+    /// editor hears of it only ten times a second.
+    private var playheadTime: AudioTime {
+        let paused = viewModel.editor.playbackTime  // read while playing too, so `render()` follows it
+        let seconds = player.currentTime().seconds
+        guard player.rate > 0, seconds.isFinite else { return paused }
+        return viewModel.playheadTime(playingAt: seconds)
+    }
+
+    private func renderFrameLabel() {
+        let text = viewModel.frameDescription(at: playheadTime)
+        frameLabel.stringValue = text ?? ""
+        frameLabel.isHidden = text == nil
     }
 
     /// The waveform in timing mode, else the video (or just the playback
@@ -317,8 +341,10 @@ final class JobDetailViewController: NSViewController {
         player.replaceCurrentItem(with: item)
     }
 
-    private func renderWaveform() {
-        let shows = viewModel.showsWaveform && viewModel.hasSelection
+    /// Runs while something follows the playhead every frame: the waveform,
+    /// or the frame number.
+    private func renderDisplayLink() {
+        let shows = viewModel.showsPlayerArea && viewModel.hasSelection
         if shows, displayLink == nil, view.window != nil {
             let link = view.displayLink(target: self, selector: #selector(displayLinkFired(_:)))
             link.add(to: .main, forMode: .common)
@@ -333,6 +359,10 @@ final class JobDetailViewController: NSViewController {
         let seconds = player.currentTime().seconds
         guard seconds.isFinite else { return }
         let time = AudioTime(seconds: max(seconds, 0))
+        if player.rate > 0 {
+            renderFrameLabel()
+        }
+        guard viewModel.showsWaveform else { return }
         waveformView.playheadTime = time
         if player.rate > 0 {
             viewModel.waveform.follow(playhead: time, width: Double(waveformView.bounds.width))
@@ -417,6 +447,22 @@ final class JobDetailViewController: NSViewController {
         guard let line = viewModel.editor.activeLine else { return }
         player.pause()
         seek(to: (end ? line.end : line.start).seconds)
+    }
+
+    func canStep(_ step: JobDetailViewModel.FrameStep) -> Bool {
+        canPlay && viewModel.frameTime(step, from: playheadTime) != nil
+    }
+
+    /// Pauses on the previous or next frame or keyframe.
+    func step(_ step: JobDetailViewModel.FrameStep) {
+        guard let time = viewModel.frameTime(step, from: playheadTime) else { return }
+        player.pause()
+        clearPlaybackEnd()
+        player.seek(to: viewModel.seekTarget(for: time), toleranceBefore: .zero, toleranceAfter: .zero)
+        viewModel.playbackTimeChanged(to: time.seconds)
+        if viewModel.showsWaveform {
+            viewModel.waveform.follow(playhead: time, width: Double(waveformView.bounds.width))
+        }
     }
 
     func seek(to seconds: Double) {

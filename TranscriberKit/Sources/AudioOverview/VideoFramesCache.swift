@@ -8,8 +8,9 @@ public struct VideoFramesCache: Sendable {
     /// Files not used for this long are deleted when the cache is opened.
     public static let defaultLifetime = WaveformCache.defaultLifetime
     private static let fileExtension = "frames"
-    /// Bumped when the file layout changes; older files are ignored.
-    private static let formatVersion: UInt32 = 1
+    /// Bumped when the file layout or how frame times are rounded changes; older files
+    /// are ignored.
+    private static let formatVersion: UInt32 = 2
 
     private let directory: URL
 

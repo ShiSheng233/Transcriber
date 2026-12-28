@@ -76,7 +76,7 @@ public struct VideoFrameReader: Sendable {
             // AVI has decode times only, which are the display times there.
             let timestamp = packet.pointee.pts != AudioResampler.noTimestamp ? packet.pointee.pts : packet.pointee.dts
             guard timestamp != AudioResampler.noTimestamp else { continue }
-            let time = AudioTime(seconds: Double(timestamp) * timeBase - fileStart)
+            let time = VideoFrames.time(ofFrameAppearingAt: Double(timestamp) * timeBase - fileStart)
             frameTimes.append(time)
             if packet.pointee.flags & AV_PKT_FLAG_KEY != 0 {
                 keyframeTimes.append(time)

@@ -43,6 +43,38 @@ struct VideoFramesTests {
         #expect(frames.startTime(ofFrame: 1) == ms(20))
     }
 
+    @Test func theFrameOnScreenIsTheLastOneThatHasAppeared() throws {
+        // 25 fps, then 50 fps from 80 ms, then a long held frame.
+        let frames = try #require(VideoFrames(frameTimes: [40, 80, 100, 120, 1_000].map(ms), keyframeTimes: []))
+        #expect(frames.frame(shownAt: .zero) == 0)
+        #expect(frames.frame(shownAt: ms(40)) == 0)
+        #expect(frames.frame(shownAt: ms(79)) == 0)
+        #expect(frames.frame(shownAt: ms(80)) == 1)
+        #expect(frames.frame(shownAt: ms(110)) == 2)
+        #expect(frames.frame(shownAt: ms(999)) == 3)
+        #expect(frames.frame(shownAt: ms(5_000)) == 4)
+    }
+
+    @Test func aFrameTimeIsTheNearestSampleWithHalvesRoundedUp() {
+        // Just short of the 1 ms boundary: must not reach it.
+        #expect(VideoFrames.time(ofFrameAppearingAt: 15.33 / 16_000) == AudioTime(samples: 15))
+        #expect(VideoFrames.time(ofFrameAppearingAt: 100.5 / 16_000) == AudioTime(samples: 101))
+        #expect(VideoFrames.time(ofFrameAppearingAt: 101.5 / 16_000) == AudioTime(samples: 102))
+        for milliseconds in 0..<10_000 {
+            #expect(VideoFrames.time(ofFrameAppearingAt: Double(milliseconds) * 0.001) == AudioTime(milliseconds: milliseconds))
+        }
+    }
+
+    @Test func theNeighbouringKeyframesExcludeTheCurrentOne() throws {
+        let frames = try constant(keyframes: [0, 50])
+        #expect(frames.keyframe(after: 0) == 50)
+        #expect(frames.keyframe(after: 49) == 50)
+        #expect(frames.keyframe(after: 50) == nil)
+        #expect(frames.keyframe(before: 50) == 0)
+        #expect(frames.keyframe(before: 51) == 50)
+        #expect(frames.keyframe(before: 0) == nil)
+    }
+
     @Test func consecutivePresentationSamplesKeepTheirOwnFrames() throws {
         let times = [0, 640, 641, 1_280].map { AudioTime(samples: $0) }
         let frames = try #require(VideoFrames(frameTimes: times, keyframeTimes: []))

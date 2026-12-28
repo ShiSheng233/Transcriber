@@ -491,6 +491,22 @@ extension MainWindowController: SubtitleEditorCommands {
         detailViewController.togglePlayback()
     }
 
+    @objc func stepToPreviousFrame(_ sender: Any?) {
+        detailViewController.step(.previousFrame)
+    }
+
+    @objc func stepToNextFrame(_ sender: Any?) {
+        detailViewController.step(.nextFrame)
+    }
+
+    @objc func jumpToPreviousKeyframe(_ sender: Any?) {
+        detailViewController.step(.previousKeyframe)
+    }
+
+    @objc func jumpToNextKeyframe(_ sender: Any?) {
+        detailViewController.step(.nextKeyframe)
+    }
+
     @objc func selectNextLine(_ sender: Any?) {
         if editor.selectNextLine(), let index = editor.activeIndex {
             detailViewController.seekToLine(index)
@@ -718,6 +734,14 @@ extension MainWindowController: NSMenuItemValidation {
             return canPlay && (editor.activeIndex.map { $0 + 1 < editor.lines.count } ?? false)
         case #selector(togglePlayback(_:)):
             return detailViewModel.showsPlayerArea
+        case #selector(stepToPreviousFrame(_:)):
+            return detailViewController.canStep(.previousFrame)
+        case #selector(stepToNextFrame(_:)):
+            return detailViewController.canStep(.nextFrame)
+        case #selector(jumpToPreviousKeyframe(_:)):
+            return detailViewController.canStep(.previousKeyframe)
+        case #selector(jumpToNextKeyframe(_:)):
+            return detailViewController.canStep(.nextKeyframe)
         case #selector(selectNextLine(_:)):
             return !editor.lines.isEmpty
         case #selector(selectPreviousLine(_:)):

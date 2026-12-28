@@ -18,6 +18,18 @@ final class TestVideoFile {
 
     /// `frameCount` grey frames at `framesPerSecond`, a keyframe every `keyframeInterval` frames at most.
     func write(frameCount: Int, framesPerSecond: Int, keyframeInterval: Int) async throws {
+        let ticksPerFrame = Int64(Self.timescale) / Int64(framesPerSecond)
+        let times = (0..<frameCount).map { CMTime(value: Int64($0) * ticksPerFrame, timescale: Self.timescale) }
+        try await write(times: times, keyframeInterval: keyframeInterval)
+    }
+
+    /// Grey frames appearing at `frameMilliseconds`: a variable frame rate.
+    func write(frameMilliseconds: [Int], keyframeInterval: Int) async throws {
+        let times = frameMilliseconds.map { CMTime(value: Int64($0) * Int64(Self.timescale) / 1_000, timescale: Self.timescale) }
+        try await write(times: times, keyframeInterval: keyframeInterval)
+    }
+
+    private func write(times: [CMTime], keyframeInterval: Int) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
@@ -33,12 +45,10 @@ final class TestVideoFile {
         writer.add(input)
         guard writer.startWriting() else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
         writer.startSession(atSourceTime: .zero)
-        let ticksPerFrame = Int64(Self.timescale) / Int64(framesPerSecond)
-        for index in 0..<frameCount {
+        for time in times {
             while !input.isReadyForMoreMediaData {
                 try await Task.sleep(for: .milliseconds(1))
             }
-            let time = CMTime(value: Int64(index) * ticksPerFrame, timescale: Self.timescale)
             guard adaptor.append(try Self.greyFrame(), withPresentationTime: time) else {
                 throw writer.error ?? CocoaError(.fileWriteUnknown)
             }

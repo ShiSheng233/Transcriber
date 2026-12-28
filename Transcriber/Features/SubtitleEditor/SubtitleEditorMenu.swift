@@ -32,6 +32,10 @@ import AppKit
     func playBeforeEnd(_ sender: Any?)
     func playAfterEnd(_ sender: Any?)
     func togglePlayback(_ sender: Any?)
+    func stepToPreviousFrame(_ sender: Any?)
+    func stepToNextFrame(_ sender: Any?)
+    func jumpToPreviousKeyframe(_ sender: Any?)
+    func jumpToNextKeyframe(_ sender: Any?)
     func selectNextLine(_ sender: Any?)
     func selectPreviousLine(_ sender: Any?)
     func splitLineAtPlayhead(_ sender: Any?)
@@ -71,6 +75,9 @@ enum SubtitleEditorMenu {
     /// `nil` in a list is a separator.
     typealias Group = [Item?]
 
+    private static let leftArrow = String(NSEvent.SpecialKey.leftArrow.unicodeScalar)
+    private static let rightArrow = String(NSEvent.SpecialKey.rightArrow.unicodeScalar)
+
     static let playbackItems: Group = [
         Item(title: String(localized: "Play Line"), action: #selector(Commands.playLine(_:)), key: "\r"),
         Item(title: String(localized: "Play Selection"), action: #selector(Commands.playSelection(_:)), key: "\r", modifiers: [.command, .shift]),
@@ -83,6 +90,11 @@ enum SubtitleEditorMenu {
         nil,
         Item(title: String(localized: "Jump to Line Start"), action: #selector(Commands.jumpToLineStart(_:)), key: "1"),
         Item(title: String(localized: "Jump to Line End"), action: #selector(Commands.jumpToLineEnd(_:)), key: "2"),
+        nil,
+        Item(title: String(localized: "Previous Frame"), action: #selector(Commands.stepToPreviousFrame(_:)), key: leftArrow, modifiers: [.command, .option]),
+        Item(title: String(localized: "Next Frame"), action: #selector(Commands.stepToNextFrame(_:)), key: rightArrow, modifiers: [.command, .option]),
+        Item(title: String(localized: "Previous Keyframe"), action: #selector(Commands.jumpToPreviousKeyframe(_:)), key: leftArrow, modifiers: [.command, .option, .shift]),
+        Item(title: String(localized: "Next Keyframe"), action: #selector(Commands.jumpToNextKeyframe(_:)), key: rightArrow, modifiers: [.command, .option, .shift]),
     ]
 
     /// Single keys, after Aegisub's audio display, for the views that take
