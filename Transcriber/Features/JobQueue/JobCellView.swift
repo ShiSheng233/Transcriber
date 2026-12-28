@@ -1,7 +1,7 @@
 import AppKit
 
-/// One queue row: the file's icon and name, a short status, and a progress
-/// ring while it runs. The full status is in the tooltip.
+/// One queue row: the file's icon and name, a short status, and a spinner
+/// while it runs. The full status is in the tooltip.
 final class JobCellView: NSTableCellView {
     static let identifier = NSUserInterfaceItemIdentifier("JobCell")
 
@@ -28,9 +28,6 @@ final class JobCellView: NSTableCellView {
         progressRing.style = .spinning
         progressRing.setAccessibilityLabel(String(localized: "Progress"))
         progressRing.controlSize = .small
-        progressRing.isIndeterminate = false
-        progressRing.minValue = 0
-        progressRing.maxValue = 1
         stateIcon.symbolConfiguration = .init(pointSize: 13, weight: .regular)
 
         let labels = NSStackView(views: [nameLabel, detailLabel])
@@ -78,18 +75,14 @@ final class JobCellView: NSTableCellView {
         nameLabel.stringValue = row.fileName
         nameLabel.toolTip = row.sourceURL.path
         detailLabel.stringValue = annotation.activity
-            ?? (annotation.isEdited ? String(localized: "Edited · \(row.shortStatus)") : row.shortStatus)
+            ?? (annotation.isEdited ? String(localized: "Edited") : row.shortStatus)
         detailLabel.toolTip = row.statusText
+        detailLabel.isHidden = detailLabel.stringValue.isEmpty
 
-        // An editor request has no known progress, so its ring spins.
-        progressRing.isIndeterminate = annotation.activity != nil
-        if annotation.activity != nil {
+        // How far it is shows in the status bar or the row's text.
+        if annotation.activity != nil || row.isRunning {
             progressRing.isHidden = false
             progressRing.startAnimation(nil)
-        } else if let fraction = row.fractionCompleted, row.canCancel {
-            progressRing.stopAnimation(nil)
-            progressRing.isHidden = false
-            progressRing.doubleValue = fraction
         } else {
             progressRing.stopAnimation(nil)
             progressRing.isHidden = true
@@ -103,5 +96,6 @@ final class JobCellView: NSTableCellView {
         stateIcon.isHidden = symbol == nil || !progressRing.isHidden
         stateIcon.image = symbol.flatMap { NSImage(systemSymbolName: $0.name, accessibilityDescription: row.statusText) }
         stateIcon.contentTintColor = symbol?.color
+        stateIcon.toolTip = row.statusText
     }
 }

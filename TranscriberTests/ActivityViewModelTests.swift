@@ -15,6 +15,19 @@ struct ActivityViewModelTests {
         }
     }
 
+    @Test func theStatusBarDoesNotRepeatWhatTheListShows() async throws {
+        let queue = JobQueue()
+        let activity = ActivityViewModel(queue: queue)
+        _ = await queue.openSubtitles([(URL(filePath: "/nonexistent/TranscriberTests/missing.srt"), nil)])
+        try await waitForEntries(1, in: activity)
+        let deadline = ContinuousClock.now + Self.timeout
+        while activity.latestLevel != nil {
+            try #require(ContinuousClock.now < deadline, "Activity did not receive the failed job")
+            try await Task.sleep(for: Self.pollInterval)
+        }
+        #expect(activity.idleText.isEmpty)
+    }
+
     @Test func historyAndLiveErrorsStayInOrderWhenDetailsAreRestored() async throws {
         let queue = JobQueue()
         let queued = URL(filePath: "/nonexistent/TranscriberTests/queued.srt")

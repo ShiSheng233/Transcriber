@@ -54,14 +54,15 @@ final class ActivityViewModel {
     /// Each job's file name, kept after the job leaves the list: the log stays.
     private var fileNames: [UUID: String] = [:]
     private(set) var isBusy = false
+    /// Files whose failure, warning or cancellation the list and banner show.
+    private var flaggedJobIDs: Set<UUID> = []
     /// "2 of 5" while several files are queued.
     private(set) var queuePositionText: String?
-    /// The running job's step and file, e.g. "Transcribing" and "movie.mp4".
+    /// The running job's step, e.g. "Transcribing".
     private(set) var stepText: String?
-    private(set) var runningFileName: String?
     /// 0…1 while a step with known progress runs.
     private(set) var fractionCompleted: Double?
-    /// "153/309 · about 4 min left".
+    /// "153/309, about 4 min left".
     private(set) var progressDetailText: String?
 
     /// Progress of all files in the queue, for the Dock icon; nil when idle.
@@ -101,13 +102,22 @@ final class ActivityViewModel {
         tasks.forEach { $0.cancel() }
     }
 
-    /// The status bar's first line when idle: the outcome of the last main step.
+    /// The status bar's first line when idle: empty unless the last main step
+    /// went wrong and nothing else shows it.
     var idleText: String {
-        entries.last { $0.level != .detail }?.message ?? String(localized: "Ready")
+        unshownProblem.map(message(of:)) ?? ""
     }
 
     var latestLevel: LogEntry.Level? {
-        entries.last { $0.level != .detail }?.level
+        unshownProblem?.level
+    }
+
+    private var unshownProblem: LogEntry? {
+        guard let last = entries.last(where: { $0.level != .detail }), last.level != .info,
+              !(last.jobID.map(flaggedJobIDs.contains) ?? false) else {
+            return nil
+        }
+        return last
     }
 
     var visibleEntries: [LogEntry] {
@@ -188,6 +198,12 @@ final class ActivityViewModel {
         if !newNames.isEmpty {
             for job in newNames { fileNames[job.id] = job.sourceURL.lastPathComponent }
         }
+        flaggedJobIDs = Set(state.jobs.filter { job in
+            switch job.status {
+            case .failed, .cancelled: true
+            default: job.warning != nil
+            }
+        }.map(\.id))
         let jobs = state.jobs.filter { $0.kind != .subtitleEditing }
         let running = jobs.first { !$0.status.isFinished && $0.status != .queued }
         isBusy = state.isRunning
@@ -209,20 +225,18 @@ final class ActivityViewModel {
         }
         guard let running else {
             stepText = nil
-            runningFileName = nil
             fractionCompleted = nil
             progressDetailText = nil
             stepStart = nil
             return
         }
-        runningFileName = running.sourceURL.lastPathComponent
         let counted: (step: String, completed: Int, total: Int)? = switch running.status {
         case .transcribing(let completed, let total): (String(localized: "Transcribing"), completed, total)
         case .refining(let completed, let total): (String(localized: "Improving with LLM"), completed, total)
         default: nil
         }
         let uncountedStep: String = switch running.status {
-        case .loadingModel: String(localized: "Loading \(running.model?.displayName ?? "")")
+        case .loadingModel: String(localized: "Loading model")
         case .readingSubtitles: String(localized: "Reading subtitles")
         case .decodingAudio: String(localized: "Reading audio")
         case .detectingSpeech: String(localized: "Finding speech")
@@ -240,7 +254,7 @@ final class ActivityViewModel {
         }
         var detail = "\(counted.completed)/\(counted.total)"
         if let remaining = remainingTime(completed: counted.completed, total: counted.total) {
-            detail += " · " + remaining
+            detail += ", " + remaining
         }
         progressDetailText = detail
     }
