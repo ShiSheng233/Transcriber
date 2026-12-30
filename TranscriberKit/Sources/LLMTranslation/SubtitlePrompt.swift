@@ -307,6 +307,22 @@ enum SubtitlePrompt {
             var source: String? = nil
             /// Only asked for when the run may remove invented lines.
             var drop: Bool? = nil
+
+            init(from decoder: Decoder) throws {
+                let fields = try decoder.container(keyedBy: CodingKeys.self)
+                do {
+                    id = try fields.decode(Int.self, forKey: .id)
+                } catch DecodingError.typeMismatch {
+                    let value = try fields.decode(String.self, forKey: .id)
+                    guard let number = Int(value) else {
+                        throw DecodingError.dataCorruptedError(forKey: .id, in: fields, debugDescription: "Expected an integer subtitle ID.")
+                    }
+                    id = number
+                }
+                text = try fields.decode(String.self, forKey: .text)
+                source = try fields.decodeIfPresent(String.self, forKey: .source)
+                drop = try fields.decodeIfPresent(Bool.self, forKey: .drop)
+            }
         }
 
         let lines: [Line]

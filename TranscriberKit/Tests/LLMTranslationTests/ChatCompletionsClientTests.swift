@@ -11,6 +11,7 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
         let body: String
         var contentType = "application/json"
         var networkError: URLError.Code?
+        var retryAfter: String?
     }
 
     static let state = Mutex<(responses: [Response], requests: [URLRequest])>(([], []))
@@ -40,7 +41,9 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(error))
             return
         }
-        let http = HTTPURLResponse(url: request.url!, statusCode: response.status, httpVersion: nil, headerFields: ["Content-Type": response.contentType])!
+        var headers = ["Content-Type": response.contentType]
+        headers["Retry-After"] = response.retryAfter
+        let http = HTTPURLResponse(url: request.url!, statusCode: response.status, httpVersion: nil, headerFields: headers)!
         client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(response.body.utf8))
         client?.urlProtocolDidFinishLoading(self)
@@ -54,12 +57,14 @@ struct ChatCompletionsClientTests {
     private func client(
         _ responses: [MockURLProtocol.Response],
         baseURL: URL = LLMProvider.openRouter.baseURL!,
-        apiKey: String = "sk-test"
+        apiKey: String = "sk-test",
+        retryDelays: [Duration] = [.zero, .zero],
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) -> ChatCompletionsClient {
         MockURLProtocol.state.withLock { $0 = (responses, []) }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [MockURLProtocol.self]
-        return ChatCompletionsClient(baseURL: baseURL, apiKey: apiKey, session: URLSession(configuration: configuration), retryDelays: [.zero, .zero])
+        return ChatCompletionsClient(baseURL: baseURL, apiKey: apiKey, session: URLSession(configuration: configuration), retryDelays: retryDelays, sleep: sleep)
     }
 
     private func requestBodies() throws -> [[String: Any]] {
@@ -144,6 +149,42 @@ struct ChatCompletionsClientTests {
         #expect(body["stream"] as? Bool == true)
     }
 
+    @Test func extractsFencedJSONEvenInSchemaMode() async throws {
+        let json = #"{"lines":[{"id":0,"text":"<think>literal dialogue</think>"}]}"#
+        let fenced = "<THINK>\n{\"not\":\"the reply\"}\n</ThInK>\n```json\n\(json)\n```"
+        let body = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": fenced]]]])
+        let service = client([.init(status: 200, body: String(decoding: body, as: UTF8.self))])
+        #expect(try await complete(service) == Data(json.utf8))
+        let format = try #require(try requestBodies().first?["response_format"] as? [String: Any])
+        #expect(format["type"] as? String == "json_schema")
+    }
+
+    @Test func extractsFirstBalancedObjectFromProse() {
+        let json = #"{"lines":[{"id":5,"text":"a } \"quote\" \\ { b"}]}"#
+        let wrapped = "  Here you go:\n\(json)\nAnother object: {\"lines\":[]} done. "
+        #expect(ChatCompletionsClient.extractingJSONObject(Data(wrapped.utf8)) == Data(json.utf8))
+    }
+
+    @Test func extractsObjectBeforeTrailingBracedCommentary() {
+        let json = #"{"lines":[{"id":0,"text":"hello"}]}"#
+        let wrapped = "\(json)\nNote: {done}"
+        #expect(ChatCompletionsClient.extractingJSONObject(Data(wrapped.utf8)) == Data(json.utf8))
+    }
+
+    @Test func skipsBraceNotationBeforeJSONObject() {
+        let json = #"{"lines":[{"id":0,"text":"hello"}]}"#
+        let wrapped = "Here is {id, text}: \(json)"
+        #expect(ChatCompletionsClient.extractingJSONObject(Data(wrapped.utf8)) == Data(json.utf8))
+    }
+
+    @Test func trimsUnwrappedAndIncompleteContent() {
+        let json = #"{"lines":[]}"#
+        #expect(ChatCompletionsClient.extractingJSONObject(Data("  \(json) \n".utf8)) == Data(json.utf8))
+        #expect(ChatCompletionsClient.extractingJSONObject(Data("```\r\n\(json)\r\n```".utf8)) == Data(json.utf8))
+        #expect(ChatCompletionsClient.extractingJSONObject(Data("<think>\nreasoning\n</think> \n".utf8)).isEmpty)
+        #expect(ChatCompletionsClient.extractingJSONObject(Data("  reply: {\"lines\": [ \n".utf8)) == Data("reply: {\"lines\": [".utf8))
+    }
+
     @Test func previewsCompleteLinesAcrossFragmentsAndReplacesInterruptedResults() async throws {
         func event(_ text: String) throws -> String {
             let data = try JSONSerialization.data(withJSONObject: ["choices": [["delta": ["content": text]]]])
@@ -197,6 +238,19 @@ struct ChatCompletionsClientTests {
         let result = try await SubtitleRefiner(client: service, configuration: .init(model: "test")).refine(input, job: .polishChinese)
         #expect(result.answeredLines == [0: "valid"])
         #expect(MockURLProtocol.state.withLock { $0.requests.count } == 2)
+    }
+
+    @Test(arguments: [#"{"choices":[]}"#, #"{"choices":[{"message":{"content":"truncated"}}]}"#])
+    func repairsFormatFailuresTwiceBeforeSucceeding(_ badBody: String) async throws {
+        let invalid = MockURLProtocol.Response(status: 200, body: badBody)
+        let service = client([
+            invalid, invalid,
+            .init(status: 200, body: #"{"choices":[{"message":{"content":"{\"lines\":[{\"id\":0,\"text\":\"valid\"}]}"}}]}"#),
+        ])
+        let input = [TimedText(start: .zero, end: AudioTime(seconds: 1), text: "a")]
+        let result = try await SubtitleRefiner(client: service, configuration: .init(model: "test")).refine(input, job: .polishChinese)
+        #expect(result.answeredLines == [0: "valid"])
+        #expect(MockURLProtocol.state.withLock { $0.requests.count } == 3)
     }
 
     @Test func retriesBothTransportAndServiceTimeouts() async throws {
@@ -270,12 +324,12 @@ struct ChatCompletionsClientTests {
 
     @Test func invalidJSONAfterRepairFailsTheBatch() async {
         let invalid = MockURLProtocol.Response(status: 200, body: #"{"choices":[{"message":{"content":"truncated"}}]}"#)
-        let service = client([invalid, invalid])
+        let service = client([invalid, invalid, invalid])
         let input = [TimedText(start: .zero, end: AudioTime(seconds: 1), text: "a")]
         await #expect(throws: DecodingError.self) {
             try await SubtitleRefiner(client: service, configuration: .init(model: "test")).refine(input, job: .polishChinese)
         }
-        #expect(MockURLProtocol.state.withLock { $0.requests.count } == 2)
+        #expect(MockURLProtocol.state.withLock { $0.requests.count } == 3)
     }
 
     @Test func partialResultSurvivesRepairFailureAndReportsItsCause() async throws {
@@ -296,6 +350,30 @@ struct ChatCompletionsClientTests {
         ])
         _ = try await complete(client)
         #expect(MockURLProtocol.state.withLock { $0.requests.count } == 2)
+    }
+
+    @Test(arguments: [
+        ("7", Duration.seconds(7)),
+        ("600", .seconds(60)),
+        ("not a delay", .seconds(1)),
+    ])
+    func usesRetryAfterOrBackoff(_ header: String, expected: Duration) async throws {
+        let delays = Mutex<[Duration]>([])
+        let service = client([
+            .init(status: 429, body: #"{"error":{"message":"slow down","code":"rate_limit_exceeded"}}"#, retryAfter: header),
+            .init(status: 200, body: #"{"choices":[{"message":{"content":"{}"}}]}"#),
+        ], baseURL: LLMProvider.openAI.baseURL!, retryDelays: [.seconds(1)]) { delay in
+            delays.withLock { $0.append(delay) }
+        }
+        #expect(try await complete(service) == Data("{}".utf8))
+        #expect(delays.withLock { $0 } == [expected])
+        #expect(MockURLProtocol.state.withLock { $0.requests.count } == 2)
+    }
+
+    @Test func exhaustedRateLimitKeepsTheServiceError() async {
+        let service = client([.init(status: 429, body: "slow down", retryAfter: "60")], retryDelays: [])
+        await #expect(throws: LLMServiceError.rateLimited) { try await complete(service) }
+        #expect(MockURLProtocol.state.withLock { $0.requests.count } == 1)
     }
 
     @Test func mapsAuthenticationAndCreditErrors() async throws {

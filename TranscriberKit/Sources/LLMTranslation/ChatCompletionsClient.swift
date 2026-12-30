@@ -75,24 +75,24 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
     private let baseURL: URL
     private let apiKey: String
     private let session: URLSession
-    private let openAI: OpenAI?
     private let retryDelays: [Duration]
+    private let sleep: @Sendable (Duration) async throws -> Void
     private let workingModes = Mutex<[String: OutputMode]>([:])
     /// Longest silence between two pieces of a reply.
     static let idleTimeout: TimeInterval = 120
 
-    public init(baseURL: URL, apiKey: String, session: URLSession = .shared, retryDelays: [Duration] = defaultRetryDelays) {
+    public convenience init(baseURL: URL, apiKey: String, session: URLSession = .shared, retryDelays: [Duration] = defaultRetryDelays) {
+        self.init(baseURL: baseURL, apiKey: apiKey, session: session, retryDelays: retryDelays) {
+            try await Task.sleep(for: $0)
+        }
+    }
+
+    init(baseURL: URL, apiKey: String, session: URLSession, retryDelays: [Duration], sleep: @escaping @Sendable (Duration) async throws -> Void) {
         self.baseURL = baseURL
-        let apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.apiKey = apiKey
+        self.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         self.session = session
-        // MacPaw's stream creates its own URLSession, ignores an injected session,
-        // and requires OpenAI's full event schema. Other providers may send just
-        // a delta, plain JSON or numeric errors, and need their HTTP status intact.
-        openAI = LLMProvider.matching(baseURL) == .openAI && session === URLSession.shared
-            ? OpenAI(configuration: .init(token: apiKey.isEmpty ? nil : apiKey, timeoutInterval: Self.idleTimeout))
-            : nil
         self.retryDelays = retryDelays
+        self.sleep = sleep
     }
 
     public var cacheEndpoint: URL? { baseURL }
@@ -127,18 +127,10 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
         while true {
             do {
                 let query = try makeQuery(model: model, messages: messages, schemaName: schemaName, schema: schema, temperature: temperature, mode: mode)
-                let content: Data
-                if let openAI {
-                    content = try await withRetries {
-                        onDelta(nil)
-                        return try await Self.stream(query, using: openAI, onDelta: onDelta)
-                    }
-                } else {
-                    let request = try compatibleRequest(query, requiresSchema: mode == .jsonSchema)
-                    content = try await streamedContent(of: request, onDelta: onDelta)
-                }
+                let request = try completionRequest(query, requiresSchema: mode == .jsonSchema)
+                let content = try await streamedContent(of: request, onDelta: onDelta)
                 workingModes.withLock { $0[model] = mode }
-                return mode == .jsonSchema ? content : Self.strippingCodeFence(content)
+                return Self.extractingJSONObject(content)
             } catch let error as LLMServiceError {
                 guard case .requestFailed(let status, _) = error, [400, 422].contains(status),
                       let next = OutputMode(rawValue: mode.rawValue + 1) else { throw error }
@@ -152,16 +144,8 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
     /// whose providers support structured output (no ":batch" variants).
     public func models() async throws -> [LLMModel] {
         try validateEndpoint()
-        if let openAI {
-            let result = try await withRetries {
-                do { return try await openAI.models() }
-                catch { throw Self.serviceError(error) }
-            }
-            return result.data.filter { !$0.id.hasSuffix(":batch") }
-                .map { LLMModel(id: $0.id, name: $0.id) }
-                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        }
         var request = URLRequest(url: baseURL.appendingPathComponent("models"))
+        if LLMProvider.matching(baseURL) == .openAI { request.timeoutInterval = Self.idleTimeout }
         authorize(&request)
         let list = try await withRetries {
             let (data, response) = try await self.session.data(for: request)
@@ -210,7 +194,7 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
         }, model: model, responseFormat: format, temperature: temperature, stream: true)
     }
 
-    private func compatibleRequest(_ query: ChatQuery, requiresSchema: Bool) throws -> URLRequest {
+    private func completionRequest(_ query: ChatQuery, requiresSchema: Bool) throws -> URLRequest {
         var request = URLRequest(url: baseURL.appendingPathComponent("chat/completions"))
         request.timeoutInterval = Self.idleTimeout
         request.httpMethod = "POST"
@@ -235,39 +219,54 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
         }
     }
 
-    /// Models without a JSON mode sometimes wrap the object in ```json … ```.
-    static func strippingCodeFence(_ content: Data) -> Data {
-        let text = String(decoding: content, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.hasPrefix("```"), let start = text.firstIndex(of: "\n"), let end = text.range(of: "```", options: .backwards), end.lowerBound > start else {
-            return Data(text.utf8)
-        }
-        return Data(text[text.index(after: start)..<end.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines).utf8)
-    }
-
-    private static func stream(_ query: ChatQuery, using client: OpenAI, onDelta: (String?) -> Void) async throws -> Data {
-        var content = Data()
-        do {
-            for try await chunk in client.chatsStream(query: query) {
-                try Task.checkCancellation()
-                guard let text = chunk.choices.first?.delta.content, !text.isEmpty else { continue }
-                content.append(contentsOf: text.utf8)
-                onDelta(text)
+    static func extractingJSONObject(_ content: Data) -> Data {
+        var text = String(decoding: content, as: UTF8.self)
+        if text.range(of: "<think>", options: .caseInsensitive) != nil {
+            let thinkingOrString = /(?is)<think>.*?<\/think>|"(?:[^"\\]|\\.)*"/
+            text = text.replacing(thinkingOrString) { match in
+                match.output.hasPrefix("<") ? "" : String(match.output)
             }
-            try Task.checkCancellation()
-        } catch {
-            throw serviceError(error)
         }
-        guard !content.isEmpty else { throw LLMServiceError.emptyResponse }
-        return content
-    }
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("```"), text.hasSuffix("```"),
+           let openingLine = text.firstIndex(where: \.isNewline), openingLine < text.index(text.endIndex, offsetBy: -3) {
+            text = text[text.index(after: openingLine)..<text.index(text.endIndex, offsetBy: -3)]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let data = Data(text.utf8)
+        if text.hasPrefix("{"), text.hasSuffix("}"), (try? JSONSerialization.jsonObject(with: data)) != nil {
+            return data
+        }
 
-    // MacPaw returns either the decoded OpenAI error or a bare HTTP status.
-    static func serviceError(_ error: any Error) -> any Error {
-        if case OpenAIError.statusError(_, let status) = error {
-            return failure(status: status, message: HTTPURLResponse.localizedString(forStatusCode: status))
+        var start: Data.Index?
+        var depth = 0
+        var quoted = false
+        var escaped = false
+        for (index, byte) in data.enumerated() {
+            if quoted {
+                if escaped { escaped = false }
+                else if byte == UInt8(ascii: "\\") { escaped = true }
+                else if byte == UInt8(ascii: "\"") { quoted = false }
+                continue
+            }
+            switch byte {
+            case UInt8(ascii: "{"):
+                if depth == 0 { start = index }
+                depth += 1
+            case UInt8(ascii: "}") where depth > 0:
+                depth -= 1
+                if depth == 0, let candidateStart = start {
+                    let candidate = Data(data[candidateStart...index])
+                    if (try? JSONSerialization.jsonObject(with: candidate)) != nil { return candidate }
+                    start = nil
+                }
+            case UInt8(ascii: "\"") where depth > 0:
+                quoted = true
+            default:
+                break
+            }
         }
-        guard let api = (error as? APIErrorResponse)?.error else { return error }
-        return failure(code: api.code, type: api.type, message: api.message, status: nil)
+        return data
     }
 
     private static func failure(code: String?, type: String?, message: String, status: Int?) -> LLMServiceError {
@@ -341,8 +340,12 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
                 return result
             } catch where Task.isCancelled {
                 throw CancellationError()
+            } catch let limit as RateLimit {
+                guard retries < retryDelays.count else { throw LLMServiceError.rateLimited }
+                try await sleep(limit.delay)
+                retries += 1
             } catch where Self.isRetryable(error) && retries < retryDelays.count {
-                try await Task.sleep(for: retryDelays[retries])
+                try await sleep(retryDelays[retries])
                 retries += 1
             }
         }
@@ -358,13 +361,23 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
     }
 
     private static func check(_ response: URLResponse, data: Data) throws {
-        guard let status = (response as? HTTPURLResponse)?.statusCode, !(200..<300).contains(status) else {
+        guard let response = response as? HTTPURLResponse, !(200..<300).contains(response.statusCode) else {
             return
         }
-        if let envelope = try? JSONDecoder().decode(ErrorEnvelope.self, from: data) {
-            throw envelope.error.failure(httpStatus: status)
+        let status = response.statusCode
+        let error = (try? JSONDecoder().decode(ErrorEnvelope.self, from: data))?.error.failure(httpStatus: status)
+            ?? failure(status: status, message: String(decoding: data.prefix(300), as: UTF8.self))
+        if status == 429, error == .rateLimited,
+           let header = response.value(forHTTPHeaderField: "Retry-After"),
+           let seconds = Double(header.trimmingCharacters(in: .whitespaces)),
+           seconds.isFinite, seconds >= 0 {
+            throw RateLimit(delay: .seconds(min(seconds, 60)))
         }
-        throw failure(status: status, message: String(decoding: data.prefix(300), as: UTF8.self))
+        throw error
+    }
+
+    private struct RateLimit: Error {
+        let delay: Duration
     }
 
     private static func failure(status: Int, message: String) -> LLMServiceError {
