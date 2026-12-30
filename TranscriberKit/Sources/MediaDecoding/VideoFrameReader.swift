@@ -36,6 +36,13 @@ public struct VideoFrameReader: Sendable {
     }
 
     package func frames(at url: URL, read: MediaRead) throws -> VideoFrames? {
+        try frames(at: url, read: read) { av_read_frame($0, $1) }
+    }
+
+    func frames(
+        at url: URL, read: MediaRead,
+        readPacket: (UnsafeMutablePointer<AVFormatContext>, UnsafeMutablePointer<AVPacket>) -> Int32
+    ) throws -> VideoFrames? {
         try read.checkCancellation()
         let (openStatus, openedContext) = read.openInput(path: url.path)
         var formatContext = openedContext
@@ -74,9 +81,13 @@ public struct VideoFrameReader: Sendable {
         var packetPointer: UnsafeMutablePointer<AVPacket>? = packet
         defer { av_packet_free(&packetPointer) }
 
-        while av_read_frame(context, packet) >= 0 {
-            defer { av_packet_unref(packet) }
+        while true {
+            let status = readPacket(context, packet)
+            // The interrupt callback can turn cancellation into an FFmpeg error.
+            // Only a clean EOF makes the accumulated index safe to cache.
             try read.checkCancellation()
+            guard try MediaDecoder.didReadPacket(status) else { break }
+            defer { av_packet_unref(packet) }
             // Frames an edit list cuts are decoded but never shown.
             guard packet.pointee.stream_index == video.pointee.index, packet.pointee.flags & AV_PKT_FLAG_DISCARD == 0 else {
                 continue

@@ -67,6 +67,18 @@ struct VideoFramesViewModelTests {
         #expect(videoFrames.unavailableReason == "The video's frames could not be read.")
     }
 
+    @Test func anExplicitReadRetriesTheSamePathAfterAnError() async throws {
+        videoFrames.show(video.url)
+        try await waitUntilRead()
+        try #require(videoFrames.availability == .failed)
+        try await video.write(frameCount: 8, framesPerSecond: 10, keyframeInterval: 5)
+        videoFrames.show(video.url, delay: .seconds(60))
+        #expect(videoFrames.availability == .failed)
+        videoFrames.show(video.url)
+        try await waitUntilRead()
+        #expect(videoFrames.frames?.frameCount == 8)
+    }
+
     @Test func showingNothingForgetsTheFrames() async throws {
         try await video.write(frameCount: 10, framesPerSecond: 10, keyframeInterval: 5)
         videoFrames.show(video.url)

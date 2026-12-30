@@ -1,5 +1,7 @@
 import AVFoundation
+import Darwin
 import Foundation
+import libavformat
 import Testing
 import TranscriberCore
 @testable import MediaDecoding
@@ -86,6 +88,37 @@ final class VideoFrameReaderTests {
         let ticks: [Int64] = [0, 60, 120, 180, 210, 240, 270, 300, 330]
         let frames = try #require(try VideoFrameReader().frames(at: try await writeMovie(ticks: ticks)))
         expectTimes(frames, ticks)
+    }
+
+    @Test(arguments: [-EIO, -EAGAIN])
+    func aMidstreamErrorCannotReturnAPartialFrameIndex(status: Int32) async throws {
+        let ticks: [Int64] = [0, 60, 120, 180, 210, 240, 270, 300, 330]
+        let url = try await writeMovie(ticks: ticks)
+        let reader = VideoFrameReader()
+        var packetsRead = 0
+        // Exercise the real demuxer long enough to form a usable but incomplete
+        // index. Only the failing read itself is simulated.
+        #expect(throws: MediaDecodingError.decodingFailed(FFmpegError(code: status))) {
+            try reader.frames(at: url, read: MediaRead()) { context, packet in
+                if packetsRead == 3 { return status }
+                let result = av_read_frame(context, packet)
+                if result >= 0 { packetsRead += 1 }
+                return result
+            }
+        }
+        #expect(packetsRead == 3)
+        expectTimes(try #require(try reader.frames(at: url)), ticks)
+    }
+
+    @Test func cancellationTakesPriorityOverAnInterruptedPacketRead() async throws {
+        let url = try await writeMovie(ticks: [0, 60, 120, 180])
+        let read = MediaRead()
+        #expect(throws: CancellationError.self) {
+            try VideoFrameReader().frames(at: url, read: read) { _, _ in
+                read.interruptPrefetch()
+                return -EINTR
+            }
+        }
     }
 
     @Test func audioHasNoFrames() throws {

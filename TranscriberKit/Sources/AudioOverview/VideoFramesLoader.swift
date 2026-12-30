@@ -8,12 +8,18 @@ public actor VideoFramesLoader {
     /// Frame lists kept in memory; each is about 2 MB per hour of 60 fps video.
     private static let memoryCapacity = 8
 
-    private let reader = VideoFrameReader()
+    typealias ReadFrames = @Sendable (URL, MediaRead) throws -> VideoFrames?
+    private let readFrames: ReadFrames
     private let diskCache: VideoFramesCache?
     private var memory = RecentMedia<VideoFrames>(capacity: VideoFramesLoader.memoryCapacity)
 
     public init(diskCache: VideoFramesCache? = nil) {
+        self.init(diskCache: diskCache, readFrames: VideoFrameReader().frames(at:read:))
+    }
+
+    init(diskCache: VideoFramesCache?, readFrames: @escaping ReadFrames) {
         self.diskCache = diskCache
+        self.readFrames = readFrames
     }
 
     /// `nil` when the file has no video. The file is read off the actor and
@@ -26,8 +32,8 @@ public actor VideoFramesLoader {
             memory.remember(cached, for: version)
             return cached
         }
-        let frames = try await MediaRead.run(for: url, priority: .analysis) { [reader, diskCache] read -> VideoFrames? in
-            guard let frames = try reader.frames(at: url, read: read) else { return nil }
+        let frames = try await MediaRead.run(for: url, priority: .analysis) { [readFrames, diskCache] read -> VideoFrames? in
+            guard let frames = try readFrames(url, read) else { return nil }
             try read.checkCancellation()
             if let version {
                 diskCache?.store(frames, for: url, version: version)

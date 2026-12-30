@@ -71,7 +71,9 @@ final class VideoFramesViewModel {
 
     /// Reads `url`'s frames unless they are already shown; `nil` forgets them.
     func show(_ url: URL?, audioOnly: Bool = false, delay: Duration = .zero) {
-        guard url != loadedURL || (isDelayed && delay == .zero) else { return }
+        // An explicit read can retry a failed scan of the same file. Don't
+        // restart it on every delayed background refresh.
+        guard url != loadedURL || (delay == .zero && (isDelayed || availability == .failed)) else { return }
         loadTask?.cancel()
         loadTask = nil
         isDelayed = false
