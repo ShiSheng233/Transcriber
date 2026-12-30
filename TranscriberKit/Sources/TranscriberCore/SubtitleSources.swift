@@ -25,14 +25,49 @@ public enum SubtitleSources {
             return Array(repeating: nil, count: lines.count)
         }
         let indices = exactIndices(of: lines, in: originalLines)
-        lazy var byMiddle = originalLines.sorted { $0.start < $1.start }
+        // Most files need only exact matches. Build the midpoint index once,
+        // on the first retimed line, even when every cue was shifted.
+        lazy var midpoints = MidpointIndex(originalLines)
         return lines.enumerated().map { index, line in
             if let exact = indices[index] { return originalLines[exact].text }
-            let inside = byMiddle.filter { original in
-                let middle = original.start + AudioTime(samples: (original.end - original.start).samples / 2)
-                return line.start <= middle && middle < line.end
+            guard line.start < line.end else { return nil }
+            return midpoints.text(in: line.start..<line.end)
+        }
+    }
+
+    private struct MidpointIndex {
+        let originals: [TimedText]
+        let entries: [(time: AudioTime, index: Int)]
+
+        init(_ originals: [TimedText]) {
+            self.originals = originals
+            entries = originals.enumerated().map { index, line in
+                let half = (line.end - line.start).samples / 2
+                return (time: line.start + AudioTime(samples: half), index: index)
+            }.sorted { $0.time < $1.time }
+        }
+
+        func text(in interval: Range<AudioTime>) -> String? {
+            let first = lowerBound(interval.lowerBound)
+            guard first < entries.count, entries[first].time < interval.upperBound else { return nil }
+            let end = lowerBound(interval.upperBound)
+            if end == first + 1 { return originals[entries[first].index].text }
+            // Overlapping cues can have midpoints in a different order than
+            // their starts. Equal starts keep the order in the source file.
+            let matches = entries[first..<end].sorted {
+                (originals[$0.index].start, $0.index) < (originals[$1.index].start, $1.index)
             }
-            return inside.isEmpty ? nil : inside.map(\.text).joined(separator: "\n")
+            return matches.map { originals[$0.index].text }.joined(separator: "\n")
+        }
+
+        private func lowerBound(_ time: AudioTime) -> Int {
+            var low = 0
+            var high = entries.count
+            while low < high {
+                let middle = (low + high) / 2
+                if entries[middle].time < time { low = middle + 1 } else { high = middle }
+            }
+            return low
         }
     }
 

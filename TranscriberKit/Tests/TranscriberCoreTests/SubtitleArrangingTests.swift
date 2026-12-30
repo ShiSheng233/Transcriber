@@ -85,4 +85,29 @@ struct SubtitleArrangingTests {
         #expect(SubtitleSources.originals(of: edited, in: originals) == ["一", "二\n三", nil])
         #expect(SubtitleSources.originals(of: edited, in: []) == [nil, nil, nil])
     }
+
+    @Test func retimedOverlapsKeepStartOrderAndSourceOrderForTies() {
+        let originals = [
+            line(3, 5, "later"), line(1, 11, "long"), line(1, 3, "short"), line(2, 6, "middle"),
+        ]
+        let edited = [line(4, 7), line(2, 7), line(4, 6), line(6, 7), line(7, 8), line(4, 4)]
+        #expect(SubtitleSources.originals(of: edited, in: originals) == [
+            "long\nmiddle\nlater", "long\nshort\nmiddle\nlater", "middle\nlater", "long", nil, nil,
+        ])
+    }
+
+    @Test func exactSimultaneousSpeakersTakePrecedenceOverOtherMidpoints() {
+        let originals = [line(1, 3, "甲"), line(0, 4, "背景"), line(1, 3, "乙"), line(2, 2, "瞬間")]
+        let subtitles = [line(1, 3, "A"), line(2, 4, "merged"), line(1, 3, "B"), line(2, 2, "instant")]
+        #expect(SubtitleSources.originals(of: subtitles, in: originals) == ["甲", "背景\n甲\n乙\n瞬間", "乙", "瞬間"])
+    }
+
+    @Test func midpointRoundsDownToASampleAndExcludesTheEnd() {
+        let end = AudioTime.maximumSubtitleTime
+        let first = end - AudioTime(samples: 3)
+        let middle = first + AudioTime(samples: 1)
+        let originals = [TimedText(start: first, end: end, text: "odd")]
+        let edited = [TimedText(start: first, end: middle, text: ""), TimedText(start: middle, end: end, text: "")]
+        #expect(SubtitleSources.originals(of: edited, in: originals) == [nil, "odd"])
+    }
 }
