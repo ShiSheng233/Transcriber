@@ -53,6 +53,10 @@ ChickenRice uses `ja` and `translate` for Japanese audio and directly outputs
 Chinese. Qwen3-ASR and Cohere transcribe speech without a `task` token.
 Optional keys include `summary`, `source`, `license`, `files` and the sections
 below. Shared pipeline and Whisper decoding defaults come from `ChickenRiceDefaults`.
+The ChickenRice v0.2 configuration overrides `decoding.log_prob_threshold` to
+`-1.1`. The shared value stays at `-1.0`. This affects temperature retries,
+low-confidence flags and the silence check. Run `make mlx-models` to copy
+updated configurations into the local model folders.
 
 ```json
 "files":    { "whisper_cpp": "ggml.bin", "mlx": "mlx", "tokenizer": "tokenizer.json" },

@@ -192,7 +192,10 @@ struct ModelCatalogTests {
         #expect(catalog.problems.isEmpty)
         #expect(Set(catalog.models.map(\.id)) == Set(installed.keys))  // folder name == id
         let chickenRice = try #require(catalog.model(withID: "chickenrice-v0.2"))
-        #expect(chickenRice.decoding == .whisper(ChickenRiceDefaults.decoding(task: .translate)))
+        var overrides = ChickenRiceDefaults.decoding(task: .translate)
+        #expect(overrides.logProbabilityThreshold == -1)
+        overrides.logProbabilityThreshold = -1.1
+        #expect(chickenRice.decoding == .whisper(overrides))
         #expect(chickenRice.llmMode == .polish)
         #expect(catalog.model(withID: "whisper-ja-1.5b")?.decoding == .whisper(ChickenRiceDefaults.decoding(task: .transcribe)))
         let qwen = try #require(catalog.model(withID: "qwen3-asr-1.7b-ja-anime-galgame"))

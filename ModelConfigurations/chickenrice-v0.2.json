@@ -5,5 +5,6 @@
   "source": "https://huggingface.co/chickenrice0721/whisper-large-v2-translate-zh-v0.2-st",
   "language": "ja",
   "task": "translate",
-  "llm_mode": "polish"
+  "llm_mode": "polish",
+  "decoding": { "log_prob_threshold": -1.1 }
 }
