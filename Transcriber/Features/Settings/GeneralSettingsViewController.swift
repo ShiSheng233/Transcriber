@@ -7,6 +7,7 @@ final class GeneralSettingsViewController: SettingsPaneViewController {
     /// Wide enough for "32" so the slider doesn't shift as the value changes.
     private static let concurrencyLabelWidth: CGFloat = 24
 
+    private let parallelFilesSwitch = NSSwitch()
     private let enhanceAudioSwitch = NSSwitch()
     private lazy var backendPopUp = SettingsForm.popUp(
         EngineSettings.Backend.allCases.map(\.displayName),
@@ -39,6 +40,8 @@ final class GeneralSettingsViewController: SettingsPaneViewController {
         concurrencyControl.spacing = 8
         concurrencyControl.widthAnchor.constraint(equalToConstant: SettingsForm.fieldWidth).isActive = true
 
+        parallelFilesSwitch.target = self
+        parallelFilesSwitch.action = #selector(parallelFilesChanged(_:))
         enhanceAudioSwitch.target = self
         enhanceAudioSwitch.action = #selector(enhanceAudioChanged(_:))
 
@@ -46,6 +49,11 @@ final class GeneralSettingsViewController: SettingsPaneViewController {
             SettingsForm.section(String(localized: "Performance"), rows: [
                 SettingsForm.row(String(localized: "Engine"), control: backendPopUp),
                 SettingsForm.row(String(localized: "Chunks at once"), control: concurrencyControl),
+                SettingsForm.row(
+                    String(localized: "Transcribe two files at once"),
+                    description: String(localized: "Files using the same Whisper model share the chunk limit. Requires at least two chunks and uses more memory."),
+                    control: parallelFilesSwitch
+                ),
             ], footer: String(localized: "Qwen3-ASR and Cohere Transcribe 2 always use MLX.")),
             SettingsForm.section(String(localized: "Speech Detection"), rows: [
                 SettingsForm.row(
@@ -59,6 +67,8 @@ final class GeneralSettingsViewController: SettingsPaneViewController {
 
     override func render() {
         let settings = viewModel.settings
+        parallelFilesSwitch.isEnabled = settings.concurrentChunkCount > 1
+        parallelFilesSwitch.state = settings.transcribesFilesInParallel && parallelFilesSwitch.isEnabled ? .on : .off
         enhanceAudioSwitch.state = settings.enhanceAudioForVAD ? .on : .off
         backendPopUp.selectItem(at: EngineSettings.Backend.allCases.firstIndex(of: settings.backend) ?? 0)
         // A stored count between stops shows at the nearest stop below it.
@@ -79,6 +89,10 @@ final class GeneralSettingsViewController: SettingsPaneViewController {
         let count = Self.concurrencyChoices[sender.integerValue]
         concurrencyLabel.integerValue = count
         viewModel.setConcurrentChunkCount(count)
+    }
+
+    @objc private func parallelFilesChanged(_ sender: NSSwitch) {
+        viewModel.setTranscribesFilesInParallel(sender.state == .on)
     }
 
     @objc private func enhanceAudioChanged(_ sender: NSSwitch) {

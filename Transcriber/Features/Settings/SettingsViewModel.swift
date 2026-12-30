@@ -268,6 +268,10 @@ final class SettingsViewModel {
         store.update { $0.concurrentChunkCount = min(max(count, range.lowerBound), range.upperBound) }
     }
 
+    func setTranscribesFilesInParallel(_ enabled: Bool) {
+        store.update { $0.transcribesFilesInParallel = enabled }
+    }
+
     func setEnhanceAudioForVAD(_ isEnabled: Bool) {
         store.update { $0.enhanceAudioForVAD = isEnabled }
     }

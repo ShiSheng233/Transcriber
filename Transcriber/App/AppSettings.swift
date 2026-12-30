@@ -32,6 +32,7 @@ struct AppSettings: Codable, Equatable {
     var cohereVADEnabled: Bool
     var backend: EngineSettings.Backend
     var concurrentChunkCount: Int
+    var transcribesFilesInParallel: Bool
     var enhanceAudioForVAD: Bool
     /// Bounds of the Chunks at once slider. Preserve intermediate legacy values.
     static let concurrentChunkRange = 1...32
@@ -49,6 +50,7 @@ struct AppSettings: Codable, Equatable {
         cohereVADEnabled: false,
         backend: .whisperCpp,
         concurrentChunkCount: 4,
+        transcribesFilesInParallel: false,
         enhanceAudioForVAD: false,
         filter: .none,
         formats: [.srt, .vtt, .lrc],
@@ -72,7 +74,8 @@ struct AppSettings: Codable, Equatable {
             engine: EngineSettings(
                 modelsDirectory: modelsDirectory,
                 backend: backend,
-                concurrentChunkCount: concurrentChunkCount
+                concurrentChunkCount: concurrentChunkCount,
+                concurrentFileCount: transcribesFilesInParallel && concurrentChunkCount > 1 ? EngineSettings.maximumConcurrentFiles : 1
             ),
             filter: filter,
             enhanceAudioForVAD: enhanceAudioForVAD,
@@ -99,6 +102,7 @@ extension AppSettings {
         backend = (try? container.decode(EngineSettings.Backend.self, forKey: .backend)) ?? defaults.backend
         let count = (try? container.decode(Int.self, forKey: .concurrentChunkCount)) ?? defaults.concurrentChunkCount
         concurrentChunkCount = min(max(count, Self.concurrentChunkRange.lowerBound), Self.concurrentChunkRange.upperBound)
+        transcribesFilesInParallel = (try? container.decode(Bool.self, forKey: .transcribesFilesInParallel)) ?? defaults.transcribesFilesInParallel
         enhanceAudioForVAD = (try? container.decode(Bool.self, forKey: .enhanceAudioForVAD)) ?? defaults.enhanceAudioForVAD
         filter = (try? container.decode(SubtitleFilterSettings.self, forKey: .filter)) ?? defaults.filter
         if let saved = try? container.decode([String].self, forKey: .formats) {

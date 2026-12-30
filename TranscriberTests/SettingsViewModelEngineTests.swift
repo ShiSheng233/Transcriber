@@ -30,6 +30,26 @@ final class SettingsViewModelEngineTests {
         #expect(engine.backend == backend)
     }
 
+    @Test func parallelFilesAreOptInAndShareTheExistingChunkLimit() throws {
+        let store = SettingsStore(userDefaults: defaults)
+        let keys = KeysInMemory()
+        let model = SettingsViewModel(store: store, apiKeyStore: keys, library: ModelLibrary(settingsStore: store))
+        func restoredEngine() -> EngineSettings {
+            SettingsStore(userDefaults: defaults).settings.queueConfiguration(apiKeys: keys).engine
+        }
+        #expect(try !JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8)).transcribesFilesInParallel)
+        #expect(restoredEngine().concurrentFileCount == 1)
+        model.setTranscribesFilesInParallel(true)
+        #expect(restoredEngine().concurrentFileCount == 2)
+        #expect(restoredEngine().concurrentChunkCount == 4)
+        model.setConcurrentChunkCount(1)
+        #expect(restoredEngine().concurrentFileCount == 1)
+        model.setConcurrentChunkCount(2)
+        #expect(restoredEngine().concurrentFileCount == 2)
+        model.setTranscribesFilesInParallel(false)
+        #expect(restoredEngine().concurrentFileCount == 1)
+    }
+
     @Test func audioEnhancementDefaultsOffAndSurvivesEncoding() throws {
         let decoder = JSONDecoder()
         for json in ["{}", #"{"enhanceAudioForVAD":"invalid"}"#] {
