@@ -1,14 +1,18 @@
 import ArgumentParser
-import WhisperCpp
+import WhisperMLX
 
 struct RuntimeInfoCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "runtime-info",
-        abstract: "Print the linked whisper.cpp version and enabled backends."
+        abstract: "Print the MLX runtime and Whisper decoder capacity."
     )
 
     func run() {
-        print("whisper.cpp \(WhisperRuntime.version)")
-        print(WhisperRuntime.systemInfo)
+        print("runtime: MLX")
+        print("device: \(WhisperMLXRuntime.device)")
+        if let bytes = WhisperMLXRuntime.recommendedWorkingSetBytes {
+            print("Metal recommended working set: \(bytes) bytes")
+        }
+        print("Whisper decoder slots: \(WhisperMLXBackend.slotCount)")
     }
 }

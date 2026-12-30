@@ -78,6 +78,12 @@ public final class WhisperMLXBackend: WhisperBackend, @unchecked Sendable {
         configuration.melBandCount
     }
 
+    /// Read-only metadata for diagnostics and checking the tokenizer before decoding.
+    package var vocabularySize: Int { configuration.vocabularySize }
+    package var encoderLayerCount: Int { configuration.audioLayerCount }
+    package var decoderLayerCount: Int { configuration.textLayerCount }
+    package var weightPrecision: String { String(describing: dtype) }
+
     public func makeSession(window: LogMelFeatures) throws -> any WhisperDecoderSession {
         try Task.checkCancellation()
         let slot = borrowSlot()

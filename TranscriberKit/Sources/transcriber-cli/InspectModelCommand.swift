@@ -1,37 +1,39 @@
 import ArgumentParser
 import Foundation
-import WhisperCpp
+import WhisperDecoding
+import WhisperMLX
 
 struct InspectModelCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "inspect-model",
-        abstract: "Load a ggml Whisper model and print its architecture."
+        abstract: "Load an MLX Whisper model and print its architecture."
     )
 
-    @Argument(help: "Path to a ggml model file.")
+    @Argument(help: "Whisper model folder, converted MLX directory or model.safetensors file.")
     var modelPath: String
 
-    @Flag(help: "Load on the CPU instead of the Metal GPU.")
-    var cpu = false
-
     func run() throws {
-        let modelURL = URL(fileURLWithPath: modelPath)
+        let path = try WhisperModelPath(modelPath)
         let loadStart = ContinuousClock.now
-        let model = try WhisperModel(
-            contentsOf: modelURL,
-            usesGPU: !cpu
-        )
+        let backend = try WhisperMLXBackend(modelDirectory: path.directory)
         let loadDuration = ContinuousClock.now - loadStart
-
-        let info = model.info
+        let multilingual: String
+        if let url = path.tokenizer, let tokenizer = try? WhisperTokenizer(contentsOf: url) {
+            let tokens = tokenizer.specialTokens
+            // Whisper's language tokens occupy the interval between SOT and the task tokens.
+            multilingual = String(tokens.translate - tokens.startOfTranscript > 1)
+        } else {
+            multilingual = "unknown (no readable tokenizer)"
+        }
         print("""
-            type:           \(info.typeName)
-            mel bands:      \(info.melBandCount)
-            vocabulary:     \(info.vocabularySize)
-            encoder layers: \(info.encoderLayerCount)
-            decoder layers: \(info.decoderLayerCount)
-            multilingual:   \(info.isMultilingual)
-            device:         \(cpu ? "CPU" : "Metal")
+            type:           Whisper (MLX)
+            mel bands:      \(backend.melBandCount)
+            vocabulary:     \(backend.vocabularySize)
+            encoder layers: \(backend.encoderLayerCount)
+            decoder layers: \(backend.decoderLayerCount)
+            multilingual:   \(multilingual)
+            precision:      \(backend.weightPrecision)
+            device:         \(WhisperMLXRuntime.device)
             load time:      \(loadDuration)
             """)
     }

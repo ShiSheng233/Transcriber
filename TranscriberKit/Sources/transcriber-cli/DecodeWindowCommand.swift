@@ -2,8 +2,8 @@ import ArgumentParser
 import AudioFeatures
 import Foundation
 import TranscriberCore
-import WhisperCpp
 import WhisperDecoding
+import WhisperMLX
 
 struct DecodeWindowCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
@@ -11,27 +11,41 @@ struct DecodeWindowCommand: ParsableCommand {
         abstract: "Decode the first 30 s window of raw 16 kHz float32 samples, faster-whisper style."
     )
 
-    @Option(help: "ggml model file.")
+    @Option(help: "Whisper model folder, converted MLX directory or model.safetensors file.")
     var model: String
 
-    @Option(help: "The model's tokenizer.json.")
-    var tokenizer: String
+    @Option(help: "Override the tokenizer.json located beside the model.")
+    var tokenizer: String?
 
-    @Option(help: "translate or transcribe.")
-    var task: String = "translate"
+    @Option(help: "Override the model's task (translate or transcribe).")
+    var task: String?
 
     @Argument(help: "Raw little-endian float32 samples, 16 kHz mono.")
     var samplesPath: String
 
     func run() throws {
-        guard let task = TranscriptionTask(rawValue: task) else {
-            throw ValidationError("task must be translate or transcribe")
+        let path = try WhisperModelPath(model)
+        var settings = path.decoding ?? ChickenRiceDefaults.decoding(task: .translate)
+        if let task {
+            guard let selectedTask = TranscriptionTask(rawValue: task) else {
+                throw ValidationError("task must be translate or transcribe")
+            }
+            settings.task = selectedTask
         }
-        let samples = try Data(contentsOf: URL(fileURLWithPath: samplesPath)).withUnsafeBytes {
-            Array($0.bindMemory(to: Float.self))
+        guard let tokenizerURL = tokenizer.map({ URL(fileURLWithPath: $0) }) ?? path.tokenizer else {
+            throw ValidationError("Cannot find tokenizer.json. Specify --tokenizer explicitly.")
         }
-        let whisperTokenizer = try WhisperTokenizer(contentsOf: URL(fileURLWithPath: tokenizer))
-        let backend = WhisperCppBackend(model: try WhisperModel(contentsOf: URL(fileURLWithPath: model)))
+        let data = try Data(contentsOf: URL(fileURLWithPath: samplesPath))
+        let sampleSize = MemoryLayout<Float>.stride
+        guard data.count.isMultiple(of: sampleSize), data.count >= LogMelSpectrogram.minimumWholeSignalSampleCount * sampleSize else {
+            throw ValidationError("Expected at least \(LogMelSpectrogram.minimumWholeSignalSampleCount) complete float32 samples")
+        }
+        let samples = data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        let whisperTokenizer = try WhisperTokenizer(contentsOf: tokenizerURL)
+        let backend = try WhisperMLXBackend(modelDirectory: path.directory)
+        guard whisperTokenizer.vocabularySize == backend.vocabularySize else {
+            throw ValidationError("Tokenizer vocabulary (\(whisperTokenizer.vocabularySize)) does not match model (\(backend.vocabularySize))")
+        }
         let features = LogMelSpectrogram(melBandCount: backend.melBandCount, framing: .wholeSignal).features(for: samples)
 
         let start = ContinuousClock.now
@@ -39,7 +53,7 @@ struct DecodeWindowCommand: ParsableCommand {
         let window = features.paddedWindow(startingAt: 0, frameCount: min(contentFrameCount, LogMelSpectrogram.windowFrameCount))
         let session = try backend.makeSession(window: window)
         let decoder = FallbackDecoder(windowDecoder: WindowDecoder(
-            tokenizer: whisperTokenizer, settings: ChickenRiceDefaults.decoding(task: task)
+            tokenizer: whisperTokenizer, settings: settings
         ))
         var generator = SystemRandomNumberGenerator()
         let result = try decoder.decode(session, generator: &generator)
