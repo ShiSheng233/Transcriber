@@ -16,7 +16,7 @@ App 不带模型；用户在设置里指定模型目录（默认 `~/Library/Appl
 | 公证凭据 | 在终端运行 `xcrun notarytool store-credentials transcriber-notary --apple-id <Apple ID> --team-id K43V8XURBW`，密码填 account.apple.com 生成的 App 专用密码 |
 | GitHub CLI | `gh auth login`，对 `ShiSheng233/Transcriber` 有写权限 |
 | Tap 仓库 | `git clone git@github.com:ShiSheng233/homebrew-tap.git ../homebrew-tap`（与本仓库同级；其他位置用 `TAP_DIR=...`） |
-| 依赖 | `TranscriberKit/Vendor/` 下已有 whisper 与 FFmpeg xcframework（`make whisper-xcframework ffmpeg-xcframeworks`） |
+| 依赖 | `TranscriberKit/Vendor/` 下已有 FFmpeg 动态框架（`make ffmpeg-xcframeworks`），MLX 由 SwiftPM 解析 |
 
 ## 每次发版
 

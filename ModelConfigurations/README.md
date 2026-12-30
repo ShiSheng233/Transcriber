@@ -1,20 +1,26 @@
 # Model configurations
 
-Each installed model is a folder in the models folder:
+Each Whisper model has its own folder.
 
 ```
 Models/
   <id>/
     model.json        this configuration
-    ggml.bin          whisper.cpp weights
     tokenizer.json    Hugging Face tokenizer
-    mlx/              mlx-whisper weights (optional)
+    mlx/
+      config.json        mlx-whisper network dimensions
+      model.safetensors  converted MLX weights
+    SHA256SUMS        tokenizer, dimensions and weights
   vad/
     whisper-vad-asmr.onnx  shared speech detector (ONNX Runtime, CPU)
 ```
 
-`make whisper-models mlx-models` copies `<id>.json` here to `Models/<id>/model.json`.
-The app lists every folder with a `model.json`; nothing about a model is built in.
+`make mlx-models` converts the pinned Hugging Face checkpoints, installs the
+tokenizers and copies each `<id>.json` here to `Models/<id>/model.json`.
+Whisper uses MLX. ChickenRice runs in bfloat16, whisper-ja and anime-whisper
+in float16. Older installations without the `mlx/` files need the converted
+weights and dimensions. Changing the name of an existing weight file will
+not convert it. The app lists each folder containing a `model.json`.
 
 Qwen3-ASR and Cohere Transcribe 2 run on MLX automatically. Each uses a
 directory containing `config.json`, `model.safetensors`, `tokenizer.json`
@@ -59,7 +65,7 @@ low-confidence flags and the silence check. Run `make mlx-models` to copy
 updated configurations into the local model folders.
 
 ```json
-"files":    { "whisper_cpp": "ggml.bin", "mlx": "mlx", "tokenizer": "tokenizer.json" },
+"files":    { "mlx": "mlx", "tokenizer": "tokenizer.json" },
 "decoding": { "temperatures": [0.0, 0.2], "compression_ratio_threshold": 2.4,
               "log_prob_threshold": -1.0, "no_speech_threshold": 0.6, "best_of": 5,
               "repetition_penalty": 1.0, "suppress_blank": true,
@@ -82,8 +88,5 @@ blocks repeated n-grams (0 = off). `"no_speech_threshold": 1.0` never treats a
 piece as silence. See `anime-whisper.json`, which follows WhisperJAV's
 ChronosJAV pipeline ("balanced" settings).
 
-Whisper uses whisper.cpp on Metal by default. Select whisper.cpp (CPU) to
-run the same ggml weights on the CPU, or MLX to use the MLX weights.
-
-The values above are examples of the format; see `ChickenRiceDefaults.swift`
+The values above illustrate the format. See `ChickenRiceDefaults.swift`
 for the actual defaults.

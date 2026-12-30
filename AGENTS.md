@@ -10,12 +10,11 @@ Build-related work goes through the root `Makefile` (`make help`), not standalon
 
 ```sh
 # One-time prerequisites (gitignored outputs in TranscriberKit/Vendor/)
-make whisper-xcframework      # whisper.cpp v1.9.5, Metal + Core ML with fallback
 make ffmpeg-xcframeworks      # FFmpeg 9.0.2, LGPL, audio decoding only, dynamic frameworks
 
 # Models (gitignored, into Models/<model>/; several GB each)
-make whisper-models mlx-models vad-model
-make coreml-encoders          # whisper-ja's encoder as Core ML (Neural Engine), used when model.json asks for it
+make mlx-models vad-model
+make qwen-asr-models cohere-transcribe-models  # optional MLX Audio models
 
 # Package build and tests
 make build                    # swift build --package-path TranscriberKit
@@ -44,15 +43,15 @@ There are two layers with one-way dependencies:
 - **`Transcriber/` (app target):** AppKit MVVM. Views are `NSViewController`/`NSView` and only lay out, forward user actions and `render()`. ViewModels are `@Observable @MainActor` classes with `private(set)` state and verb-named intent methods, and they don't import AppKit. Views subscribe through `Shared/ObservationBinder` (a `withObservationTracking` wrapper). `App/AppEnvironment` is the composition root that creates and injects services. `MainWindowController` assembles child controllers. ViewModels never hold each other.
 - **`TranscriberKit/` (local Swift package):** services and domain, no AppKit. `TranscriberCore` holds `Sendable` value types (`AudioTime` counts 16 kHz samples, so never pass raw ms or sample `Int`s across modules). The `transcriber-cli` executable exercises the same modules headlessly.
 
-Pipeline (`TranscriptionPipeline`, mirrors the original `infer.py`): FFmpeg decode → outer VAD (Core ML ASMR VAD) → chunk planning → inner VAD stitching (`SpeechTimeline`) → recognition → time mapping → post-processing (`SubtitlePostProcessing`) → export (`SubtitleExport`), with an optional `LLMTranslation` step. `JobQueue` (actor) runs jobs through the `queued → loadingModel → … → completed | failed | cancelled` state machine and replays and streams the activity log.
+Pipeline (`TranscriptionPipeline`, mirrors the original `infer.py`): FFmpeg decode → outer VAD (ONNX Runtime ASMR VAD) → chunk planning → inner VAD stitching (`SpeechTimeline`) → recognition → time mapping → post-processing (`SubtitlePostProcessing`) → export (`SubtitleExport`), with an optional `LLMTranslation` step. `JobQueue` (actor) runs jobs through the `queued → loadingModel → … → completed | failed | cancelled` state machine and replays and streams the activity log.
 
 Key design points that span files:
 
-- **We own the decode loop.** `whisper_full` is deliberately not used because it can't match faster-whisper. `WhisperDecoding` implements CTranslate2/faster-whisper behaviour once: tokenizer, logits processors, sampling, temperature fallback, segment splitting and the seek loop. The `WhisperBackend` protocol (encode a batch of windows, decode one step) is implemented by `WhisperCpp` (ggml on Metal; all `whisper_*` C interop stays inside this module) and `WhisperMLX` (a mlx-swift port of mlx-whisper). When behaviours differ, CTranslate2 wins over OpenAI/mlx-whisper (see ARCHITECTURE §5.2).
+- **We own the decode loop.** `WhisperDecoding` implements the tokenizer, logits processing, sampling, temperature fallback, segment splitting and seek loop. `WhisperMLX` implements `WhisperBackend` using mlx-swift. Qwen3-ASR and Cohere use MLX Audio Swift. When decoding behaviours differ, CTranslate2 wins over OpenAI/mlx-whisper (see ARCHITECTURE §5.2).
 - **Models are data, never hard-coded.** Each model folder has a `model.json` copied from `ModelConfigurations/` (format in `ModelConfigurations/README.md`). It sets the task token, language, decoding, VAD, segmentation, merge, cleanup and `llm_mode`, and missing values fall back to `ChickenRiceDefaults`. `ModelCatalog` scans the models directory, and the user picks a model in the main toolbar. Adding a model means adding a JSON file plus a Makefile conversion rule, with no Swift changes unless the pipeline lacks a capability. anime-whisper shows the no-timestamp path (`segmentation.mode = vad_groups`).
 - **Parity first.** Defaults reproduce the original pipeline, and improvements go behind toggles. Deterministic modules are checked exactly against fixtures generated from the pinned original source (`Tools/parity/`, `make parity-fixtures`). Recognition output is compared statistically (CER/BLEU/timing). Comments must explain any quirk kept for parity, and every original default lives in `ChickenRiceDefaults` with its source location.
-- **Precision and backend defaults are measured.** Models stay at their training precision (ChickenRice bf16, whisper-ja f16), and Metal flash attention is off by default because it changes ChickenRice's timestamps. whisper.cpp with 4 parallel chunks is the current default backend.
-- **Two lanes, one model.** `JobQueue` recognizes one file at a time (the queue's or an editor re-transcription, behind one gate) and hands each file's LLM step to a second lane that runs one step at a time, so the next file is recognized meanwhile. The model stays loaded while files wait and is unloaded once none do, and on quit. ggml's Metal device asserts at process exit if buffers are still alive.
+- **MLX inference.** ChickenRice uses bf16, whisper-ja and anime-whisper use f16. Whisper uses up to four concurrent chunks with four fixed decoder slots. Keep the precise decoder softmax and separate Q and K scaling for parity. The ChickenRice model configuration overrides `log_prob_threshold` to -1.1, while the shared source default remains -1.0.
+- **Two lanes, one model.** `JobQueue` can recognize two files sharing a Whisper model and one chunk budget when parallel files are enabled and audio prefetch succeeds. Editor re-transcription uses the same recognition gate. A second lane translates one ready file at a time. Editor and queue requests share a four-request limit. Release the model and clear cached MLX buffers when idle and on quit.
 
 ## Code rules (ARCHITECTURE §2)
 
