@@ -26,7 +26,7 @@ struct QwenContextTests {
         var settings = LLMSettings.defaults
         settings.glossary = "  星野 = Hoshino\nmissing separator\nアクア = Aqua\nignored =  "
         var configuration = JobQueue.Configuration(
-            engine: .init(modelsDirectory: directory, backend: .whisperCpp, concurrentChunkCount: 1),
+            engine: .init(modelsDirectory: directory, concurrentChunkCount: 1),
             output: .init(formats: [.srt], directory: nil),
             llm: .init(settings: settings, apiKey: "")
         )

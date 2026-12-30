@@ -5,7 +5,6 @@ import MediaDecoding
 import SubtitleExport
 import TranscriberCore
 import TranscriptionPipeline
-import WhisperCpp
 
 /// Runs a group of recognitions and one language-model job independently and
 /// publishes a snapshot of all jobs after every change.
@@ -1290,7 +1289,7 @@ public actor JobQueue {
         var settings = settings
         settings.modelsDirectory = model.directory.deletingLastPathComponent()
         let engineName: String = switch model.decoding {
-        case .whisper: settings.backend.displayName
+        case .whisper: "Whisper (MLX)"
         case .qwen3ASR: "Qwen3-ASR (MLX)"
         case .cohereTranscribe2: "Cohere Transcribe 2 (MLX)"
         }
@@ -1298,7 +1297,7 @@ public actor JobQueue {
             log(.detail, jobID, "\(model.displayName) is already loaded (\(engineName))")
             return try await engine.pipeline(for: model, settings: settings)
         }
-        let weights = settings.backend.weights(of: model)
+        let weights = model.weightsURL
         let size = try await MediaRead.run { _ in weights.flatMap(ActivityFormatting.fileSize(of:)).map { ", \($0)" } ?? "" }
         log(.info, jobID, "Loading \(model.displayName) with \(engineName)…")
         log(.detail, jobID, "Weights: \(weights?.path ?? "none")\(size)")

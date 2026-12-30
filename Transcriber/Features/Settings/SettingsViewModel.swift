@@ -1,5 +1,4 @@
 import Foundation
-import JobQueue
 import LLMTranslation
 import Observation
 import SubtitleExport
@@ -82,14 +81,14 @@ final class SettingsViewModel {
         let ready = switch installed.decoding {
         case .cohereTranscribe2(let decoding): decoding.firstMissingFile == nil
         case .qwen3ASR(let decoding): decoding.firstMissingFile == nil
-        case .whisper: false
+        case .whisper: installed.files.mlx != nil && installed.files.firstMissingWhisperFile == nil
         }
         let needsVAD = installed.cohereTranscribe2?.usesVAD != false
         guard ready, !needsVAD || Self.isFile(vadFile(for: installed)) else { return .available }
         return .installed(diskSizeBytes: Self.diskSize(of: installed.directory))
     }
 
-    /// Each installed model and whether the chosen engine can run it, then the
+    /// Each installed model and whether its files are present, then the
     /// VAD models they use, then any model.json that could not be read.
     var modelStatuses: [ModelStatus] {
         let models = library.models
@@ -104,19 +103,11 @@ final class SettingsViewModel {
             case .cohereTranscribe2(let decoding): return status(missingFile: decoding.firstMissingFile)
             case .whisper: break
             }
-            guard let weights = settings.backend.weights(of: model) else {
-                let detail = String(localized: "No \(settings.backend.displayName) weights in \(model.directory.lastPathComponent)/")
+            guard model.files.mlx != nil else {
+                let detail = String(localized: "No MLX weights configured in \(model.directory.lastPathComponent)/model.json")
                 return ModelStatus(title: model.displayName, detail: detail, isReady: false, diskSizeBytes: diskSize)
             }
-            if settings.backend == .mlx {
-                for name in ["config.json", "model.safetensors"] {
-                    let file = weights.appendingPathComponent(name)
-                    if !Self.isFile(file) { return status(missingFile: file) }
-                }
-            } else if !Self.isFile(weights) {
-                return status(missingFile: weights)
-            }
-            return status(missingFile: Self.isFile(model.files.tokenizer) ? nil : model.files.tokenizer)
+            return status(missingFile: model.files.firstMissingWhisperFile)
         }
         let vadModels = models.lazy.filter { $0.cohereTranscribe2?.usesVAD != false }.map(\.vadModelName)
         for vadModel in Set(vadModels).sorted() {
@@ -257,10 +248,6 @@ final class SettingsViewModel {
 
     func setCohereVADEnabled(_ enabled: Bool) {
         library.setCohereVADEnabled(enabled)
-    }
-
-    func setEngine(_ backend: EngineSettings.Backend) {
-        store.update { $0.backend = backend }
     }
 
     func setConcurrentChunkCount(_ count: Int) {

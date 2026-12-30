@@ -31,7 +31,7 @@ struct BlockedMediaTests {
         let queue = JobQueue(engine: engine)
         await queue.add([media], model: model)
         await queue.start(configuration: .init(
-            engine: .init(modelsDirectory: directory, backend: .whisperCpp, concurrentChunkCount: 1),
+            engine: .init(modelsDirectory: directory, concurrentChunkCount: 1),
             output: .init(formats: [], directory: directory)
         ))
         let writer = try await openWriter(for: media)

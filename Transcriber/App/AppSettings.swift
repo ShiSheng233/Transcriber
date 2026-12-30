@@ -30,12 +30,10 @@ struct AppSettings: Codable, Equatable {
     var modelID: String
     var cohereLanguage: CohereLanguage
     var cohereVADEnabled: Bool
-    var backend: EngineSettings.Backend
     var concurrentChunkCount: Int
     var transcribesFilesInParallel: Bool
     var enhanceAudioForVAD: Bool
-    /// Bounds of the Chunks at once slider. Preserve intermediate legacy values.
-    static let concurrentChunkRange = 1...32
+    static let concurrentChunkRange = 1...EngineSettings.maximumConcurrentChunks
     /// Optional removal of likely-wrong subtitles; all off by default.
     var filter: SubtitleFilterSettings
     var formats: [SubtitleFormat]
@@ -48,8 +46,7 @@ struct AppSettings: Codable, Equatable {
         modelID: "whisper-ja-1.5b",
         cohereLanguage: .modelDefault,
         cohereVADEnabled: false,
-        backend: .whisperCpp,
-        concurrentChunkCount: 4,
+        concurrentChunkCount: EngineSettings.maximumConcurrentChunks,
         transcribesFilesInParallel: false,
         enhanceAudioForVAD: false,
         filter: .none,
@@ -73,7 +70,6 @@ struct AppSettings: Codable, Equatable {
         return JobQueue.Configuration(
             engine: EngineSettings(
                 modelsDirectory: modelsDirectory,
-                backend: backend,
                 concurrentChunkCount: concurrentChunkCount,
                 concurrentFileCount: transcribesFilesInParallel && concurrentChunkCount > 1 ? EngineSettings.maximumConcurrentFiles : 1
             ),
@@ -99,7 +95,6 @@ extension AppSettings {
         modelID = (try? container.decode(String.self, forKey: .modelID)) ?? defaults.modelID
         cohereLanguage = (try? container.decode(CohereLanguage.self, forKey: .cohereLanguage)) ?? defaults.cohereLanguage
         cohereVADEnabled = (try? container.decode(Bool.self, forKey: .cohereVADEnabled)) ?? defaults.cohereVADEnabled
-        backend = (try? container.decode(EngineSettings.Backend.self, forKey: .backend)) ?? defaults.backend
         let count = (try? container.decode(Int.self, forKey: .concurrentChunkCount)) ?? defaults.concurrentChunkCount
         concurrentChunkCount = min(max(count, Self.concurrentChunkRange.lowerBound), Self.concurrentChunkRange.upperBound)
         transcribesFilesInParallel = (try? container.decode(Bool.self, forKey: .transcribesFilesInParallel)) ?? defaults.transcribesFilesInParallel

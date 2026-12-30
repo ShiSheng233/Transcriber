@@ -109,7 +109,10 @@ let package = Package(
         ),
         .testTarget(
             name: "TranscriberCLITests",
-            dependencies: ["transcriber-cli", "SubtitleExport", "TranscriberCore"]
+            dependencies: [
+                "transcriber-cli", "SubtitleExport", "TranscriberCore",
+                .product(name: "ArgumentParser", package: "swift-argument-parser"),
+            ]
         ),
         .testTarget(
             name: "TranscriberCoreTests",

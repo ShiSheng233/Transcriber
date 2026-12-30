@@ -29,7 +29,8 @@ struct ModelCatalogTests {
         #expect(model.chunking == ChickenRiceDefaults.chunking)
         #expect(model.merge == ChickenRiceDefaults.merge)
         #expect(model.vadModelName == "whisper-vad-asmr")
-        #expect(model.files.whisperCpp?.lastPathComponent == "ggml.bin")
+        #expect(model.weightsURL?.lastPathComponent == "model.safetensors")
+        #expect(model.files.firstMissingWhisperFile?.lastPathComponent == "config.json")
         #expect(model.files.mlx?.lastPathComponent == "mlx")
         #expect(model.files.tokenizer.deletingLastPathComponent().lastPathComponent == "minimal")
     }
@@ -86,7 +87,7 @@ struct ModelCatalogTests {
         #expect(settings.transcriptMode == .verbatim)
         #expect(settings.maximumGeneratedTokenCount == 256)
         #expect(model.segmentation.mode == .vadGroups)
-        #expect(model.files.whisperCpp == nil && model.files.mlx == nil)
+        #expect(model.files.mlx == nil)
 
         let weights = folder.appendingPathComponent("custom/weights", isDirectory: true)
         try FileManager.default.createDirectory(at: weights, withIntermediateDirectories: false)
@@ -204,7 +205,7 @@ struct ModelCatalogTests {
         #expect(qwenDecoding.languageCode == "ja")
         #expect(qwenDecoding.maximumGeneratedTokenCount == 128)
         #expect(qwen.llmMode == .translate)
-        #expect(qwen.files.whisperCpp == nil && qwen.files.mlx == nil)
+        #expect(qwen.files.mlx == nil)
         #expect(qwen.segmentation.mode == .vadGroups)
         let cohere = try #require(catalog.model(withID: "cohere-transcribe-2.0-bf16"))
         let cohereDecoding = try #require(cohere.cohereTranscribe2)

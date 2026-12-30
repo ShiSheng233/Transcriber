@@ -21,11 +21,13 @@ struct ModelsCommand: ParsableCommand {
             case .cohereTranscribe2(let settings):
                 engineList = settings.firstMissingFile == nil ? "Cohere Transcribe 2 (MLX)" : "no weights"
             case .whisper:
-                let fileManager = FileManager.default
-                var engines: [String] = []
-                if let weights = model.files.whisperCpp, fileManager.fileExists(atPath: weights.path) { engines.append("whisper.cpp") }
-                if let weights = model.files.mlx, fileManager.fileExists(atPath: weights.path) { engines.append("MLX") }
-                engineList = engines.isEmpty ? "no weights" : engines.joined(separator: ", ")
+                if model.files.mlx == nil {
+                    engineList = "no MLX model directory configured"
+                } else if let missing = model.files.firstMissingWhisperFile {
+                    engineList = "missing \(missing.lastPathComponent)"
+                } else {
+                    engineList = "Whisper (MLX)"
+                }
             }
             print("\(model.id)\t\(model.displayName) — \(model.summary) [\(engineList)]")
         }

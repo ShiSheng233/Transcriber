@@ -177,7 +177,7 @@ final class JobQueueViewModelTests {
 
     @Test func equalRunCountsStillRepresentSeparateRuns() async throws {
         let activity = ActivityViewModel(queue: queue)
-        let config = JobQueue.Configuration(engine: .init(modelsDirectory: folder, backend: .whisperCpp, concurrentChunkCount: 1),
+        let config = JobQueue.Configuration(engine: .init(modelsDirectory: folder, concurrentChunkCount: 1),
                                             output: .init(formats: [.srt], directory: nil))
         var last: ActivityViewModel.RunSummary?
         for name in ["a.srt", "b.srt"] {

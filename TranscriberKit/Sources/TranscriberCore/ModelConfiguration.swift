@@ -5,7 +5,6 @@ import Foundation
 struct ModelConfiguration: Decodable {
     struct Files: Decodable {
         var tokenizer: String?
-        var whisperCpp: String?
         var mlx: String?
         var qwen3Asr: String?
         var cohereTranscribe2: String?
@@ -82,7 +81,6 @@ struct ModelConfiguration: Decodable {
     func model(in directory: URL) throws -> RecognitionModel {
         let files = files ?? Files()
         let mlxAudioDirectory: URL?
-        let ggmlName = files.whisperCpp ?? "ggml.bin"
         let mlxName = files.mlx ?? "mlx"
         let modelDecoding: RecognitionModel.Decoding
         switch (files.qwen3Asr, files.cohereTranscribe2) {
@@ -130,7 +128,6 @@ struct ModelConfiguration: Decodable {
             directory: directory,
             files: .init(
                 tokenizer: (mlxAudioDirectory ?? directory).appendingPathComponent(files.tokenizer ?? "tokenizer.json"),
-                whisperCpp: mlxAudioDirectory != nil || ggmlName.isEmpty ? nil : directory.appendingPathComponent(ggmlName),
                 mlx: mlxAudioDirectory != nil || mlxName.isEmpty ? nil : directory.appendingPathComponent(mlxName, isDirectory: true)
             ),
             decoding: modelDecoding,

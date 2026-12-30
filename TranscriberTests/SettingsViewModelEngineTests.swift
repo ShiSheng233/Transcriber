@@ -5,8 +5,8 @@ import SubtitleExport
 import Testing
 import TranscriberCore
 
-/// The Engine pop-up's three choices and what the queue gets from them, kept
-/// in a defaults suite of the test's own (never the app's) with keys in memory.
+/// Settings and the configuration they pass to the queue. Uses a private
+/// defaults suite for each test and keeps API keys in memory.
 final class SettingsViewModelEngineTests {
     private let suiteName = "TranscriberTests.Engine.\(UUID().uuidString)"
     private let defaults: UserDefaults
@@ -19,15 +19,16 @@ final class SettingsViewModelEngineTests {
         defaults.removePersistentDomain(forName: suiteName)
     }
 
-    @Test(arguments: EngineSettings.Backend.allCases)
-    func chosenEngineSurvivesRelaunchAndReachesTheQueue(backend: EngineSettings.Backend) {
+    @Test(arguments: [0, 1, 2, 3, 4, 8, 32])
+    func chunkCountSurvivesRelaunchWithinTheDecoderLimit(count: Int) {
         let store = SettingsStore(userDefaults: defaults)
-        store.update { $0.modelsDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString) }
-        let viewModel = SettingsViewModel(store: store, apiKeyStore: KeysInMemory(), library: ModelLibrary(settingsStore: store))
-        viewModel.setEngine(backend)
+        let keys = KeysInMemory()
+        let viewModel = settingsViewModel(store: store, keys: keys)
+        viewModel.setConcurrentChunkCount(count)
+        let expected = min(max(count, 1), EngineSettings.maximumConcurrentChunks)
+        #expect(viewModel.settings.concurrentChunkCount == expected)
         let restored = SettingsStore(userDefaults: defaults)
-        let engine = restored.settings.queueConfiguration(apiKeys: KeysInMemory()).engine
-        #expect(engine.backend == backend)
+        #expect(restored.settings.queueConfiguration(apiKeys: keys).engine.concurrentChunkCount == expected)
     }
 
     @Test func parallelFilesAreOptInAndShareTheExistingChunkLimit() throws {
@@ -71,7 +72,7 @@ final class SettingsViewModelEngineTests {
         #expect(!SettingsStore(userDefaults: defaults).settings.queueConfiguration(apiKeys: keys).enhanceAudioForVAD)
     }
 
-    @Test func whisperCPUUsesTheSameWeightsAsMetalAndRequiresTheONNXVoiceDetector() throws {
+    @Test func whisperRequiresMLXFilesTokenizerAndTheONNXVoiceDetector() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let model = folder.appendingPathComponent("test", isDirectory: true)
@@ -80,23 +81,27 @@ final class SettingsViewModelEngineTests {
         try FileManager.default.createDirectory(at: vad, withIntermediateDirectories: true)
         let configuration = #"{"id":"test","name":"Test","language":"ja","task":"transcribe","llm_mode":"translate","vad":{"model":"speech"}}"#
         try Data(configuration.utf8).write(to: model.appendingPathComponent(ModelCatalog.configurationFileName))
-        try Data().write(to: model.appendingPathComponent("ggml.bin"))
         try Data().write(to: model.appendingPathComponent("tokenizer.json"))
         let store = SettingsStore(userDefaults: defaults)
         store.update { $0.modelsDirectory = folder }
         let viewModel = SettingsViewModel(store: store, apiKeyStore: KeysInMemory(), library: ModelLibrary(settingsStore: store))
-        #expect(viewModel.modelStatuses.map(\.isReady) == [true, false])
+        #expect(viewModel.modelStatuses.map(\.isReady) == [false, false])
         try Data().write(to: vad.appendingPathComponent("speech.onnx"))
-        viewModel.setEngine(.whisperCppCPU)
-        #expect(viewModel.modelStatuses.map(\.isReady) == [true, true])
-        viewModel.setEngine(.mlx)
         #expect(viewModel.modelStatuses.map(\.isReady) == [false, true])
         let mlx = model.appendingPathComponent("mlx", isDirectory: true)
         try FileManager.default.createDirectory(at: mlx, withIntermediateDirectories: true)
-        try Data().write(to: mlx.appendingPathComponent("config.json"))
+        let config = mlx.appendingPathComponent("config.json")
+        let weights = mlx.appendingPathComponent("model.safetensors")
+        try Data().write(to: config)
+        try FileManager.default.createDirectory(at: weights, withIntermediateDirectories: false)
         #expect(viewModel.modelStatuses.first?.isReady == false)
-        try Data().write(to: mlx.appendingPathComponent("model.safetensors"))
-        #expect(viewModel.modelStatuses.first?.isReady == true)
+        #expect(viewModel.modelStatuses.first?.detail.contains("model.safetensors") == true)
+        try FileManager.default.removeItem(at: weights)
+        try Data().write(to: weights)
+        #expect(viewModel.modelStatuses.map(\.isReady) == [true, true])
+        try FileManager.default.removeItem(at: config)
+        #expect(viewModel.modelStatuses.first?.detail.contains("config.json") == true)
+        try Data().write(to: config)
         try FileManager.default.removeItem(at: model.appendingPathComponent("tokenizer.json"))
         #expect(viewModel.modelStatuses.first?.isReady == false)
         #expect(viewModel.modelStatuses.first?.detail.contains("tokenizer.json") == true)
@@ -354,16 +359,19 @@ final class SettingsViewModelEngineTests {
         #expect(!store.settings.cohereVADEnabled)
     }
 
-    @Test(arguments: [EngineSettings.Backend.whisperCpp, .mlx])
-    func oldEncoderPreferenceIsIgnoredWithoutLosingOtherSettings(backend: EngineSettings.Backend) throws {
-        let saved = #"{"backend":"\#(backend.rawValue)","usesNeuralEngineEncoder":true,"modelID":"custom"}"#
+    @Test(arguments: ["obsolete", "mlx"])
+    func retiredEnginePreferencesAreIgnoredWithoutLosingOtherSettings(backend: String) throws {
+        let saved = #"{"backend":"\#(backend)","usesNeuralEngineEncoder":true,"modelID":"custom","concurrentChunkCount":32,"transcribesFilesInParallel":true,"llm":{"glossary":"cat=猫"}}"#
         defaults.set(Data(saved.utf8), forKey: "AppSettings")
         let store = SettingsStore(userDefaults: defaults)
-        #expect(store.settings.backend == backend)
         #expect(store.settings.modelID == "custom")
+        #expect(store.settings.concurrentChunkCount == EngineSettings.maximumConcurrentChunks)
+        #expect(store.settings.transcribesFilesInParallel)
+        #expect(store.settings.llm.glossary == "cat=猫")
         store.update { $0.concurrentChunkCount = 2 }
         let persisted = try #require(defaults.data(forKey: "AppSettings"))
         let fields = try #require(try JSONSerialization.jsonObject(with: persisted) as? [String: Any])
+        #expect(fields["backend"] == nil)
         #expect(fields["usesNeuralEngineEncoder"] == nil)
     }
 }

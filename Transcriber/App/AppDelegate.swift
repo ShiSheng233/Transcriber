@@ -104,8 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Asks about unsaved subtitle edits, then stops work and frees the
-    /// model: ggml aborts at exit if Metal buffers are still allocated.
+    /// Resolve unsaved edits before stopping work and releasing the loaded model.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         mainWindowController?.finishEditingTimeField()
         var savesFirst = false

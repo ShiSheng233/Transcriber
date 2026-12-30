@@ -74,7 +74,7 @@ struct QueueRecoveryTests {
     }
 
     private var parallel: JobQueue.Configuration {
-        .init(engine: .init(modelsDirectory: folder, backend: .whisperCpp, concurrentChunkCount: 2, concurrentFileCount: 2),
+        .init(engine: .init(modelsDirectory: folder, concurrentChunkCount: 2, concurrentFileCount: 2),
               output: .init(formats: [.srt], directory: folder))
     }
 
@@ -199,7 +199,9 @@ struct QueueRecoveryTests {
         await queue.add([try media("first.m4a")], model: first)
         await queue.add([try media("second.m4a")], model: second)
         var config = parallel
-        if !differentModels { config.engine.concurrentChunkCount = 1 }
+        if !differentModels {
+            config.engine = .init(modelsDirectory: folder, concurrentChunkCount: 1, concurrentFileCount: 2)
+        }
         await queue.start(configuration: config)
         try await probe.waitForCalls(1)
         // A prefetch is the driver's decision not to launch the second file.
@@ -398,7 +400,7 @@ struct QueueRecoveryTests {
         settings.model = "test"
         settings.isEnabled = true
         settings.targetLanguage = "English"
-        return .init(engine: .init(modelsDirectory: folder.appendingPathComponent("changed"), backend: .whisperCpp, concurrentChunkCount: 1),
+        return .init(engine: .init(modelsDirectory: folder.appendingPathComponent("changed"), concurrentChunkCount: 1),
                      output: .init(formats: [.srt], directory: nil), llm: .init(settings: settings, apiKey: ""))
     }
 
@@ -441,6 +443,8 @@ struct QueueRecoveryTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let selected = try model()
         _ = try file("vad/whisper-vad-asmr.onnx")
+        _ = try file("test/tokenizer.json")
+        _ = try file("test/mlx/model.safetensors")
         let config = try file("test/mlx/config.json")
         let dimensions = [
             "n_mels": 128, "n_audio_ctx": 1500, "n_audio_state": 1280, "n_audio_head": 20, "n_audio_layer": 32,
@@ -449,7 +453,7 @@ struct QueueRecoveryTests {
         try JSONEncoder().encode(dimensions).write(to: config)
         let engine = TranscriptionEngine()
         do {
-            _ = try await engine.pipeline(for: selected, settings: .init(modelsDirectory: folder, backend: .mlx, concurrentChunkCount: 4))
+            _ = try await engine.pipeline(for: selected, settings: .init(modelsDirectory: folder, concurrentChunkCount: 4))
             Issue.record("A zero attention head count is invalid")
         } catch {
             #expect(error.localizedDescription.contains("Invalid Whisper model dimensions"))

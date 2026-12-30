@@ -14,10 +14,16 @@ public struct RecognitionModel: Hashable, Sendable, Identifiable {
 
     public struct Files: Hashable, Sendable {
         public let tokenizer: URL
-        /// ggml weights for whisper.cpp, if converted.
-        public let whisperCpp: URL?
-        /// mlx-whisper model directory, if converted.
+        /// Converted Whisper model directory. MLX Audio models use their own layouts.
         public let mlx: URL?
+
+        /// Check the files within a configured Whisper folder. The caller
+        /// handles an unconfigured folder separately from a missing file.
+        public var firstMissingWhisperFile: URL? {
+            guard let mlx else { return nil }
+            return [mlx.appendingPathComponent("config.json"), mlx.appendingPathComponent("model.safetensors"), tokenizer]
+                .first { (try? $0.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) != true }
+        }
     }
 
     public enum Decoding: Hashable, Sendable {
@@ -73,6 +79,16 @@ public struct RecognitionModel: Hashable, Sendable, Identifiable {
     public let directory: URL
     public let files: Files
     public internal(set) var decoding: Decoding
+
+    /// The actual weight file, including for format-specific subdirectories.
+    public var weightsURL: URL? {
+        let directory: URL? = switch decoding {
+        case .whisper: files.mlx
+        case .qwen3ASR(let settings): settings.directory
+        case .cohereTranscribe2(let settings): settings.directory
+        }
+        return directory?.appendingPathComponent("model.safetensors")
+    }
 
     public var qwen3ASR: Qwen3ASR? {
         guard case .qwen3ASR(let settings) = decoding else { return nil }

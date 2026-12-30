@@ -8,28 +8,18 @@ extension RealModelSuites {
     /// Use distinct source paths and one output directory to also exercise
     /// concurrent filename reservations.
     struct ParallelWhisperTests {
-        private static let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        private static let models = root.appendingPathComponent("Models")
-        private static let audio = root.appendingPathComponent("ParityMedia/tts-long.wav")
-        private static let model = ModelCatalog.scan(models).model(withID: "whisper-ja-1.5b")
-        private static let available = model.flatMap { $0.files.mlx }.map {
-            FileManager.default.fileExists(atPath: $0.appendingPathComponent("model.safetensors").path)
-        } == true && FileManager.default.fileExists(atPath: audio.path)
-            && FileManager.default.fileExists(atPath: models.appendingPathComponent("vad/whisper-vad-asmr.onnx").path)
-
-        @Test(.enabled(if: available), .timeLimit(.minutes(5)))
+        @Test(.enabled(if: WhisperJaFixture.isAvailable), .timeLimit(.minutes(5)))
         func twoMLXFilesProduceIndependentMatchingTracks() async throws {
             let folder = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: folder) }
-            let second = folder.appendingPathComponent(Self.audio.lastPathComponent)
-            try FileManager.default.copyItem(at: Self.audio, to: second)
+            let second = folder.appendingPathComponent(WhisperJaFixture.sample.lastPathComponent)
+            try FileManager.default.copyItem(at: WhisperJaFixture.sample, to: second)
             let engine = TranscriptionEngine()
             let queue = JobQueue(engine: engine)
-            await queue.add([Self.audio, second], model: try #require(Self.model))
+            await queue.add([WhisperJaFixture.sample, second], model: try #require(WhisperJaFixture.model))
             await queue.start(configuration: .init(
-                engine: .init(modelsDirectory: Self.models, backend: .mlx, concurrentChunkCount: 4, concurrentFileCount: 2),
+                engine: .init(modelsDirectory: WhisperJaFixture.models, concurrentChunkCount: 4, concurrentFileCount: 2),
                 output: .init(formats: [.srt], directory: folder)
             ))
             var overlapped = false

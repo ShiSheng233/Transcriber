@@ -3,14 +3,10 @@ import AudioOverview
 import Foundation
 import JobQueue
 import LLMTranslation
-import SpeechDetection
 import Synchronization
 import SubtitleExport
 import TranscriberCore
 import TranscriptionPipeline
-import WhisperCpp
-import WhisperDecoding
-import WhisperMLX
 
 struct TranscribeCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
@@ -33,25 +29,13 @@ struct TranscribeCommand: AsyncParsableCommand {
     @Option(help: "Write subtitles here instead of next to each input.")
     var outputDirectory: String?
 
-    @Option(help: "Whisper backend: whispercpp or mlx. Qwen3-ASR and Cohere Transcribe 2 use MLX automatically.")
-    var backend: String = "whispercpp"
-
     @Flag(inversion: .prefixedNo, help: "Use ASMR VAD before Cohere Transcribe 2 word alignment (off by default).")
     var vad: Bool?
 
     @Flag(name: .customLong("enhance-vad"), help: "Enhance audio for speech detection only; recognition keeps raw audio.")
     var enhanceVAD = false
 
-    @Flag(help: "Enable whisper.cpp flash attention (faster, less faithful timestamps).")
-    var flashAttention = false
-
-    @Flag(help: "Run whisper.cpp on the CPU instead of Metal.")
-    var cpu = false
-
-    @Option(help: "ggml file in the model's folder instead of the configured one, e.g. ggml-q8_0.bin.")
-    var ggmlFile: String?
-
-    @Option(help: "Whisper chunks decoded at the same time.")
+    @Option(help: "Whisper chunks decoded at the same time (up to \(EngineSettings.maximumConcurrentChunks) on MLX).")
     var concurrency: Int = TranscriptionPipeline.Settings.chickenRice.concurrentChunkCount
 
     @Flag(help: "Retry a timestamped Whisper chunk once with shorter speech spans if its subtitles are missing or bunched up.")
@@ -128,7 +112,12 @@ struct TranscribeCommand: AsyncParsableCommand {
             return format
         }
 
-        let pipeline = try await makePipeline(for: recognitionModel, modelsDirectory: models)
+        // Keep model validation, decoder settings and MLX slot limits in sync with the app.
+        let engine = TranscriptionEngine()
+        let pipeline = try await engine.pipeline(
+            for: recognitionModel,
+            settings: .init(modelsDirectory: models, concurrentChunkCount: concurrency, retryCollapsedChunks: retryCollapsedChunks)
+        )
 
         let options = TranscriptionPipeline.Options(
             timestampHandling: joinAudioFrames ? .joinFrames : .followTimestamps,
@@ -188,44 +177,6 @@ struct TranscribeCommand: AsyncParsableCommand {
                 print("  wrote \(outputURL.path)")
             }
         }
-    }
-
-    private func makePipeline(for recognitionModel: RecognitionModel, modelsDirectory models: URL) async throws -> TranscriptionPipeline {
-        guard case .whisper(let decoding) = recognitionModel.decoding else {
-            return try await TranscriptionEngine().pipeline(
-                for: recognitionModel,
-                settings: .init(modelsDirectory: models, backend: .mlx, concurrentChunkCount: 1)
-            )
-        }
-        let tokenizer = try WhisperTokenizer(contentsOf: recognitionModel.files.tokenizer)
-        let whisperBackend: any WhisperBackend
-        switch backend {
-        case "whispercpp":
-            let weights = ggmlFile.map { recognitionModel.directory.appendingPathComponent($0) } ?? recognitionModel.files.whisperCpp
-            guard let weights else {
-                throw ValidationError("\(model) has no whisper.cpp weights")
-            }
-            print("whisper.cpp device: \(cpu ? "CPU" : "Metal")")
-            whisperBackend = WhisperCppBackend(model: try WhisperModel(
-                contentsOf: weights, usesGPU: !cpu, usesFlashAttention: flashAttention
-            ))
-        case "mlx":
-            guard let weights = recognitionModel.files.mlx else {
-                throw ValidationError("\(model) has no MLX weights")
-            }
-            whisperBackend = try WhisperMLXBackend(modelDirectory: weights)
-        default:
-            throw ValidationError("backend must be whispercpp or mlx")
-        }
-        let vadModel = try WhisperVADModel(contentsOf: models.appendingPathComponent("vad/\(recognitionModel.vadModelName).onnx"))
-        let segmentGenerator = SegmentGenerator(
-            backend: whisperBackend,
-            decoder: FallbackDecoder(windowDecoder: WindowDecoder(tokenizer: tokenizer, settings: decoding))
-        )
-        let chunkCount = backend == "mlx" ? min(concurrency, WhisperMLXBackend.slotCount) : concurrency
-        var settings = TranscriptionPipeline.Settings(model: recognitionModel, concurrentChunkCount: chunkCount)
-        if retryCollapsedChunks { settings.alignmentSentinel = .default }
-        return TranscriptionPipeline(vadModel: vadModel, segmentGenerator: segmentGenerator, settings: settings)
     }
 
     /// The refined lines, and with `--llm-bilingual` each translation's

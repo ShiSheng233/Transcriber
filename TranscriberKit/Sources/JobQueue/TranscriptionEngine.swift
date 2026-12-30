@@ -2,19 +2,20 @@ import Foundation
 import SpeechDetection
 import TranscriberCore
 import TranscriptionPipeline
-import WhisperCpp
 import WhisperDecoding
 import WhisperMLX
 
 public enum TranscriptionEngineError: LocalizedError, Equatable {
     case missingModel(URL)
-    /// The model's configuration names no files for the chosen engine.
-    case unsupportedBackend(model: String, backend: EngineSettings.Backend)
+    case missingWhisperDirectory(model: String)
+    case vocabularyMismatch(tokenizer: Int, model: Int)
 
     public var errorDescription: String? {
         switch self {
         case .missingModel(let url): "Model not found: \(url.path)"
-        case .unsupportedBackend(let model, let backend): "\(model) has no \(backend.displayName) weights."
+        case .vocabularyMismatch(let tokenizer, let model):
+            "Tokenizer vocabulary (\(tokenizer)) does not match the Whisper model (\(model))."
+        case .missingWhisperDirectory(let model): "\(model) has no MLX model directory configured."
         }
     }
 }
@@ -39,21 +40,13 @@ public actor TranscriptionEngine {
         self.makePipeline = makePipeline
     }
 
-    /// Frees the loaded model. ggml's Metal device checks at process exit
-    /// that every buffer was freed, so call this before quitting.
+    /// Release weights before clearing MLX's reusable GPU buffers. Don't
+    /// initialize MLX when an idle queue is closed without loading a model.
     public func unload() {
         loadGeneration += 1
-        let usesMLX = loaded.map { entry in
-            switch entry.key.model.decoding {
-            case .whisper: entry.key.settings.backend == .mlx
-            case .qwen3ASR, .cohereTranscribe2: true
-            }
-        } ?? false
+        guard loaded != nil else { return }
         loaded = nil
-        // Only after MLX ran: touching MLX otherwise would start it up.
-        if usesMLX {
-            WhisperMLXMemory.releaseCachedBuffers()
-        }
+        WhisperMLXMemory.releaseCachedBuffers()
     }
 
     /// Whether any model is loaded.
@@ -100,30 +93,24 @@ public actor TranscriptionEngine {
     private static func makeWhisperPipeline(
         decoding: DecodingSettings, model: RecognitionModel, settings: EngineSettings, vadURL: URL
     ) throws -> TranscriptionPipeline {
-        let backend: any WhisperBackend
-        switch settings.backend {
-        case .whisperCpp, .whisperCppCPU:
-            guard let weights = model.files.whisperCpp else {
-                throw TranscriptionEngineError.unsupportedBackend(model: model.displayName, backend: settings.backend)
-            }
-            backend = WhisperCppBackend(model: try WhisperModel(
-                contentsOf: try existing(weights), usesGPU: settings.backend == .whisperCpp
-            ))
-        case .mlx:
-            guard let weights = model.files.mlx else {
-                throw TranscriptionEngineError.unsupportedBackend(model: model.displayName, backend: settings.backend)
-            }
-            backend = try WhisperMLXBackend(modelDirectory: try existing(weights))
+        guard let directory = model.files.mlx else {
+            throw TranscriptionEngineError.missingWhisperDirectory(model: model.displayName)
         }
-
-        let tokenizer = try WhisperTokenizer(contentsOf: try existing(model.files.tokenizer))
+        if let missing = model.files.firstMissingWhisperFile {
+            throw TranscriptionEngineError.missingModel(missing)
+        }
+        try Task.checkCancellation()
+        let backend = try WhisperMLXBackend(modelDirectory: directory)
+        try Task.checkCancellation()
+        let tokenizer = try WhisperTokenizer(contentsOf: model.files.tokenizer)
+        guard tokenizer.vocabularySize == backend.vocabularySize else {
+            throw TranscriptionEngineError.vocabularyMismatch(tokenizer: tokenizer.vocabularySize, model: backend.vocabularySize)
+        }
         let decoder = FallbackDecoder(windowDecoder: WindowDecoder(
             tokenizer: tokenizer, settings: decoding
         ))
-        // Never block extra cooperative threads waiting for an MLX decoder slot.
-        let chunks = settings.backend == .mlx
-            ? min(settings.concurrentChunkCount, WhisperMLXBackend.slotCount) : settings.concurrentChunkCount
-        let pipelineSettings = TranscriptionPipeline.Settings(model: model, concurrentChunkCount: chunks)
+        var pipelineSettings = TranscriptionPipeline.Settings(model: model, concurrentChunkCount: settings.concurrentChunkCount)
+        if settings.retryCollapsedChunks { pipelineSettings.alignmentSentinel = .default }
         return TranscriptionPipeline(
             vadModel: try WhisperVADModel(contentsOf: vadURL),
             segmentGenerator: SegmentGenerator(backend: backend, decoder: decoder),

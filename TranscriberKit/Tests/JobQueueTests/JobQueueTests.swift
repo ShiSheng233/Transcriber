@@ -23,7 +23,7 @@ struct StubChat: StructuredChatCompleting {
     }
 }
 
-/// Real model suites share the GPU and run one recognition at a time like the app.
+/// Serialize the suites so only one test owns a real model at a time.
 @Suite(.serialized) enum RealModelSuites {}
 
 /// Runs a real job through the queue (engine, pipeline, file writer).
@@ -31,25 +31,17 @@ struct StubChat: StructuredChatCompleting {
 /// skipped where they are missing.
 extension RealModelSuites {
 struct JobQueueTests {
-    private static let repository = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    private static let models = repository.appendingPathComponent("Models")
-    private static let sample = repository.appendingPathComponent("ParityMedia/tts-long.wav")
-    private static let whisperJa = ModelCatalog.scan(models).model(withID: "whisper-ja-1.5b")
-    private static let isAvailable = whisperJa.map { FileManager.default.fileExists(atPath: $0.files.whisperCpp?.path ?? "") } == true
-        && FileManager.default.fileExists(atPath: sample.path)
-
-    @Test(.enabled(if: isAvailable), .timeLimit(.minutes(5)))
+    @Test(.enabled(if: WhisperJaFixture.isAvailable), .timeLimit(.minutes(5)))
     func transcribesAQueuedFileAndWritesSubtitles() async throws {
         let outputDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: outputDirectory) }
         let queue = JobQueue()
         let configuration = JobQueue.Configuration(
-            engine: EngineSettings(modelsDirectory: Self.models, backend: .whisperCpp, concurrentChunkCount: 4),
+            engine: EngineSettings(modelsDirectory: WhisperJaFixture.models, concurrentChunkCount: 4),
             output: OutputSettings(formats: [.srt, .lrc], directory: outputDirectory)
         )
 
-        await queue.add([Self.sample], model: try #require(Self.whisperJa))
+        await queue.add([WhisperJaFixture.sample], model: try #require(WhisperJaFixture.model))
         await queue.start(configuration: configuration)
 
         var sawTranscribing = false
@@ -63,7 +55,7 @@ struct JobQueueTests {
             }
         }
 
-        await queue.shutDown()  // free the model: ggml checks at process exit
+        await queue.shutDown()
         let job = try #require(finishedJob)
         #expect(job.status == .completed)
         #expect(sawTranscribing)
@@ -103,7 +95,7 @@ struct JobQueueTests {
 
         let queue = JobQueue()
         let configuration = JobQueue.Configuration(
-            engine: EngineSettings(modelsDirectory: URL(fileURLWithPath: "/nonexistent"), backend: .whisperCpp, concurrentChunkCount: 1),
+            engine: EngineSettings(modelsDirectory: URL(fileURLWithPath: "/nonexistent"), concurrentChunkCount: 1),
             output: OutputSettings(formats: [.srt], directory: nil)
         )
         await queue.add([URL(fileURLWithPath: "/tmp/sample.wav")], model: model)
@@ -125,11 +117,11 @@ struct JobQueueTests {
         defer { try? FileManager.default.removeItem(at: outputDirectory) }
         let queue = JobQueue(makeChatClient: { _, _ in StubChat(fails: failingModel) })
         let configuration = JobQueue.Configuration(
-            engine: EngineSettings(modelsDirectory: Self.models, backend: .whisperCpp, concurrentChunkCount: 4),
+            engine: EngineSettings(modelsDirectory: WhisperJaFixture.models, concurrentChunkCount: 4),
             output: OutputSettings(formats: [.srt], directory: outputDirectory),
             llm: llm
         )
-        await queue.add([Self.sample], model: try #require(Self.whisperJa))
+        await queue.add([WhisperJaFixture.sample], model: try #require(WhisperJaFixture.model))
         await queue.start(configuration: configuration)
         for await jobs in await queue.snapshots() {
             if let job = jobs.first, job.status.isFinished {
@@ -140,7 +132,7 @@ struct JobQueueTests {
         throw CancellationError()
     }
 
-    @Test(.enabled(if: isAvailable), .timeLimit(.minutes(5)))
+    @Test(.enabled(if: WhisperJaFixture.isAvailable), .timeLimit(.minutes(5)))
     func translatesWithTheLanguageModelAndKeepsOriginals() async throws {
         var settings = LLMSettings.defaults
         settings.isEnabled = true
@@ -158,7 +150,7 @@ struct JobQueueTests {
         #expect(originals.count == 6 && originals.allSatisfy { $0 != nil && !($0?.hasPrefix("EN: ") ?? true) })
     }
 
-    @Test(.enabled(if: isAvailable), .timeLimit(.minutes(5)))
+    @Test(.enabled(if: WhisperJaFixture.isAvailable), .timeLimit(.minutes(5)))
     func keepsMachineSubtitlesWhenTheLanguageModelFails() async throws {
         var settings = LLMSettings.defaults
         settings.isEnabled = true
@@ -199,7 +191,7 @@ struct JobQueuePrefetchTests {
         await queue.beginRecognition()
         await queue.add([fixture], model: model)
         await queue.start(configuration: JobQueue.Configuration(
-            engine: EngineSettings(modelsDirectory: folder, backend: .whisperCpp, concurrentChunkCount: 1),
+            engine: EngineSettings(modelsDirectory: folder, concurrentChunkCount: 1),
             output: OutputSettings(formats: [], directory: folder)
         ))
         let logs = await queue.logs()
@@ -225,24 +217,17 @@ struct JobQueuePrefetchTests {
 /// Stop and Cancel, with a real model (skipped where Models/ is missing).
 extension RealModelSuites {
 struct JobQueueStopTests {
-    private static let repository = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    private static let models = repository.appendingPathComponent("Models")
-    private static let sample = repository.appendingPathComponent("ParityMedia/tts-long.wav")
-    private static let whisperJa = ModelCatalog.scan(models).model(withID: "whisper-ja-1.5b")
-    private static let isAvailable = whisperJa != nil && FileManager.default.fileExists(atPath: sample.path)
-
     private func startTwoJobs() async throws -> (JobQueue, [Job]) {
         let queue = JobQueue()
         let configuration = JobQueue.Configuration(
-            engine: EngineSettings(modelsDirectory: Self.models, backend: .whisperCpp, concurrentChunkCount: 1),
+            engine: EngineSettings(modelsDirectory: WhisperJaFixture.models, concurrentChunkCount: 1),
             output: OutputSettings(formats: [], directory: FileManager.default.temporaryDirectory)
         )
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav")
-        try FileManager.default.copyItem(at: Self.sample, to: copy)
-        let model = try #require(Self.whisperJa)
+        try FileManager.default.copyItem(at: WhisperJaFixture.sample, to: copy)
+        let model = try #require(WhisperJaFixture.model)
         await queue.beginRecognition()
-        await queue.add([Self.sample], model: model)
+        await queue.add([WhisperJaFixture.sample], model: model)
         await queue.start(configuration: configuration)
         for await entry in await queue.logs() where entry.message.hasSuffix(": started") { break }
         await queue.add([copy], model: model)
@@ -268,7 +253,7 @@ struct JobQueueStopTests {
         return latest
     }
 
-    @Test(.enabled(if: isAvailable), .timeLimit(.minutes(5)))
+    @Test(.enabled(if: WhisperJaFixture.isAvailable), .timeLimit(.minutes(5)))
     func stopPutsTheRunningJobBackAndKeepsTheRest() async throws {
         let (queue, started) = try await startTwoJobs()
         defer { try? FileManager.default.removeItem(at: started[1].sourceURL) }
@@ -278,7 +263,7 @@ struct JobQueueStopTests {
         #expect(jobs.map(\.status) == [.queued, .queued])
     }
 
-    @Test(.enabled(if: isAvailable), .timeLimit(.minutes(5)))
+    @Test(.enabled(if: WhisperJaFixture.isAvailable), .timeLimit(.minutes(5)))
     func cancellingTheRunningJobMovesOnToTheNext() async throws {
         let (queue, jobs) = try await startTwoJobs()
         defer { try? FileManager.default.removeItem(at: jobs[1].sourceURL) }
@@ -314,22 +299,13 @@ private func physicalFootprint() -> UInt64 {
 
 extension RealModelSuites {
 struct JobQueueMemoryTests {
-    private static let repository = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    private static let models = repository.appendingPathComponent("Models")
-    private static let sample = repository.appendingPathComponent("ParityMedia/tts-long.wav")
-    private static let whisperJa = ModelCatalog.scan(models).model(withID: "whisper-ja-1.5b")
-    private static let isAvailable = whisperJa != nil && FileManager.default.fileExists(atPath: sample.path)
-
-    /// whisper.cpp only: `swift test` has no Metal library for MLX.
-    @Test(.enabled(if: isAvailable), .timeLimit(.minutes(5)))
+    @Test(.enabled(if: WhisperJaFixture.isAvailable), .timeLimit(.minutes(5)))
     func freesTheModelWhenTheQueueIsDone() async throws {
-        let backend = EngineSettings.Backend.whisperCpp
         let engine = TranscriptionEngine()
         let queue = JobQueue(engine: engine)
-        await queue.add([Self.sample], model: try #require(Self.whisperJa))
+        await queue.add([WhisperJaFixture.sample], model: try #require(WhisperJaFixture.model))
         await queue.start(configuration: JobQueue.Configuration(
-            engine: EngineSettings(modelsDirectory: Self.models, backend: backend, concurrentChunkCount: 4),
+            engine: EngineSettings(modelsDirectory: WhisperJaFixture.models, concurrentChunkCount: 4),
             output: OutputSettings(formats: [], directory: FileManager.default.temporaryDirectory)
         ))
         var peak: UInt64 = 0
@@ -357,7 +333,7 @@ struct SubtitleTranslationJobTests {
         let queue = JobQueue(makeChatClient: { _, _ in chat })
         await queue.addSubtitleTranslations([(subtitleURL, nil)])
         await queue.start(configuration: JobQueue.Configuration(
-            engine: EngineSettings(modelsDirectory: URL(fileURLWithPath: "/nonexistent"), backend: .whisperCpp, concurrentChunkCount: 1),
+            engine: EngineSettings(modelsDirectory: URL(fileURLWithPath: "/nonexistent"), concurrentChunkCount: 1),
             output: OutputSettings(formats: [.srt], directory: nil),
             llm: llm
         ))
@@ -402,7 +378,7 @@ struct SubtitleTranslationJobTests {
         let queue = JobQueue(makeChatClient: { _, _ in StubChat(fails: false) })
         await queue.addSubtitleTranslations([(subtitleURL, nil)])
         await queue.start(configuration: JobQueue.Configuration(
-            engine: EngineSettings(modelsDirectory: URL(fileURLWithPath: "/nonexistent"), backend: .whisperCpp, concurrentChunkCount: 1),
+            engine: EngineSettings(modelsDirectory: URL(fileURLWithPath: "/nonexistent"), concurrentChunkCount: 1),
             output: OutputSettings(formats: [.srt], directory: nil),
             llm: .init(settings: settings, apiKey: "sk-test")
         ))
@@ -443,7 +419,7 @@ struct SubtitleTranslationJobTests {
         })
         await queue.addSubtitleTranslations([(subtitleURL, nil)])
         await queue.start(configuration: JobQueue.Configuration(
-            engine: EngineSettings(modelsDirectory: URL(fileURLWithPath: "/nonexistent"), backend: .whisperCpp, concurrentChunkCount: 1),
+            engine: EngineSettings(modelsDirectory: URL(fileURLWithPath: "/nonexistent"), concurrentChunkCount: 1),
             output: OutputSettings(formats: [.srt], directory: nil),
             llm: llm
         ))
@@ -552,7 +528,7 @@ struct SubtitleEditingJobTests {
         let queue = JobQueue(makeChatClient: { _, _ in StubChat(fails: false) })
         await queue.addSubtitleTranslations([(url, nil)], lines: [TimedText(start: .zero, end: AudioTime(seconds: 1), text: "edited")])
         await queue.start(configuration: JobQueue.Configuration(
-            engine: EngineSettings(modelsDirectory: URL(fileURLWithPath: "/nonexistent"), backend: .whisperCpp, concurrentChunkCount: 1),
+            engine: EngineSettings(modelsDirectory: URL(fileURLWithPath: "/nonexistent"), concurrentChunkCount: 1),
             output: OutputSettings(formats: [.srt], directory: nil),
             llm: .init(settings: settings, apiKey: "sk-test")
         ))
@@ -593,13 +569,6 @@ final class HeldChat: StructuredChatCompleting {
 /// skipped where Models/ is missing).
 extension RealModelSuites {
 struct JobQueueOverlapTests {
-    private static let repository = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    private static let models = repository.appendingPathComponent("Models")
-    private static let sample = repository.appendingPathComponent("ParityMedia/tts-long.wav")
-    private static let whisperJa = ModelCatalog.scan(models).model(withID: "whisper-ja-1.5b")
-    private static let isAvailable = whisperJa != nil && FileManager.default.fileExists(atPath: sample.path)
-
     private static func isRecognizing(_ status: JobStatus) -> Bool {
         switch status {
         case .loadingModel, .decodingAudio, .detectingSpeech, .transcribing: true
@@ -617,10 +586,10 @@ struct JobQueueOverlapTests {
         settings.model = "test/model"
         let queue = JobQueue(engine: engine, makeChatClient: { _, _ in chat })
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav")
-        try FileManager.default.copyItem(at: Self.sample, to: copy)
-        await queue.add([Self.sample, copy], model: try #require(Self.whisperJa))
+        try FileManager.default.copyItem(at: WhisperJaFixture.sample, to: copy)
+        await queue.add([WhisperJaFixture.sample, copy], model: try #require(WhisperJaFixture.model))
         await queue.start(configuration: JobQueue.Configuration(
-            engine: EngineSettings(modelsDirectory: Self.models, backend: .whisperCpp, concurrentChunkCount: 4),
+            engine: EngineSettings(modelsDirectory: WhisperJaFixture.models, concurrentChunkCount: 4),
             output: OutputSettings(formats: [], directory: FileManager.default.temporaryDirectory),
             llm: .init(settings: settings, apiKey: "sk-test")
         ))
@@ -662,7 +631,7 @@ struct JobQueueOverlapTests {
         return []
     }
 
-    @Test(.enabled(if: isAvailable), .timeLimit(.minutes(5)))
+    @Test(.enabled(if: WhisperJaFixture.isAvailable), .timeLimit(.minutes(5)))
     func recognizesTheNextFileDuringTheLanguageModelStep() async throws {
         let chat = HeldChat()
         let engine = TranscriptionEngine()
@@ -682,7 +651,7 @@ struct JobQueueOverlapTests {
         await queue.shutDown()
     }
 
-    @Test(.enabled(if: isAvailable), .timeLimit(.minutes(5)))
+    @Test(.enabled(if: WhisperJaFixture.isAvailable), .timeLimit(.minutes(5)))
     func stopPutsBackJobsInBothStages() async throws {
         let chat = HeldChat()
         let (queue, copies) = try await startOverlapping(chat, engine: TranscriptionEngine())
@@ -699,22 +668,15 @@ struct JobQueueOverlapTests {
 /// Models/ is missing).
 extension RealModelSuites {
 struct RetranscriptionTests {
-    private static let repository = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    private static let models = repository.appendingPathComponent("Models")
-    private static let sample = repository.appendingPathComponent("ParityMedia/tts-long.wav")
-    private static let whisperJa = ModelCatalog.scan(models).model(withID: "whisper-ja-1.5b")
-    private static let isAvailable = whisperJa != nil && FileManager.default.fileExists(atPath: sample.path)
-
-    @Test(.enabled(if: isAvailable), .timeLimit(.minutes(5)))
+    @Test(.enabled(if: WhisperJaFixture.isAvailable), .timeLimit(.minutes(5)))
     func replacesOnlyTheChosenStretch() async throws {
         let engine = TranscriptionEngine()
         let queue = JobQueue(engine: engine)
         let configuration = JobQueue.Configuration(
-            engine: EngineSettings(modelsDirectory: Self.models, backend: .whisperCpp, concurrentChunkCount: 4),
+            engine: EngineSettings(modelsDirectory: WhisperJaFixture.models, concurrentChunkCount: 4),
             output: OutputSettings(formats: [], directory: FileManager.default.temporaryDirectory)
         )
-        await queue.add([Self.sample], model: try #require(Self.whisperJa))
+        await queue.add([WhisperJaFixture.sample], model: try #require(WhisperJaFixture.model))
         await queue.start(configuration: configuration)
         var finished: Job?
         for await jobs in await queue.snapshots() where jobs.first?.status.isFinished == true {
