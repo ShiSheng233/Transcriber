@@ -123,6 +123,100 @@ struct WindowDecoderTests {
         #expect(session.calls.map(\.prefixLength) == [0, 1, 3, 3, 3])
     }
 
+    @Test func identicalHypothesesReuseOnlyTheBoundedPrefix() throws {
+        var settings = ChickenRiceDefaults.decoding(task: .transcribe)
+        settings.usesTimestamps = false
+        settings.maximumGeneratedTokenCount = 8
+        settings.bestOf = 3
+        let session = ScriptedSession(vocabularySize: tokenizer.vocabularySize,
+                                      script: Array(repeating: 1000, count: 30), noSpeechToken: specials.noSpeech)
+        var generator = SeededRandomNumberGenerator(seed: 7)
+        let result = try WindowDecoder(tokenizer: tokenizer, settings: settings)
+            .decode(session, temperature: 0.2, generator: &generator)
+        #expect(result.tokens == Array(repeating: 1000, count: 8))
+        // Four-token prompt. The first hypothesis feeds seven generated tokens;
+        // each subsequent hypothesis must still feed tokens five through seven.
+        #expect(session.calls.map(\.prefixLength) == [0, 1, 4, 5, 6, 7, 8, 9, 10, 8, 9, 10, 8, 9, 10])
+    }
+
+    @Test func fallbackRebuildsThePathOncePerTemperature() throws {
+        var settings = ChickenRiceDefaults.decoding(task: .transcribe)
+        settings.temperatures = [0, 0.2, 0.4]
+        settings.logProbabilityThreshold = 1  // force all three attempts
+        settings.maximumGeneratedTokenCount = 3
+        settings.bestOf = 3
+        let session = ScriptedSession(vocabularySize: tokenizer.vocabularySize,
+                                      script: [specials.timestampBegin, 1000, 1001, 1000, 1001, 1000, 1001],
+                                      noSpeechToken: specials.noSpeech)
+        var generator = SeededRandomNumberGenerator(seed: 7)
+        let fallback = FallbackDecoder(windowDecoder: WindowDecoder(tokenizer: tokenizer, settings: settings))
+        let result = try fallback.decode(session, generator: &generator)
+        #expect(result.decoding.tokens == [specials.timestampBegin, 1000, 1001])
+        #expect(result.decoding.temperature == 0.4)
+        #expect(session.calls.map(\.prefixLength) == [0, 1, 3, 4, 3, 4, 3, 4])
+    }
+
+    /// The two equiprobable paths diverge on token two, share token three,
+    /// then require different token fours. A stale row after a fork is observable.
+    private final class ForkingSession: WhisperDecoderSession {
+        let tokenizer: WhisperTokenizer
+        private var cache: [Int] = []
+        private(set) var prefixes: [[Int]] = []
+
+        init(_ tokenizer: WhisperTokenizer) { self.tokenizer = tokenizer }
+
+        func logits(appending tokens: [Int], afterPrefixOf prefixLength: Int) throws -> [Float] {
+            try #require((0...cache.count).contains(prefixLength))
+            cache.removeSubrange(prefixLength...)
+            cache.append(contentsOf: tokens)
+            let generated = Array(cache.dropFirst(4))  // SOT, language, task, no timestamps
+            if !generated.isEmpty { prefixes.append(generated) }
+            var logits = [Float](repeating: -.infinity, count: tokenizer.vocabularySize)
+            switch generated.count {
+            case 0: logits[1000] = 0
+            case 1: logits[1001] = 0; logits[1002] = 0
+            case 2: logits[1003] = 0
+            case 3: logits[generated[1] == 1001 ? 1004 : 1005] = 0
+            default: logits[tokenizer.specialTokens.endOfText] = 0
+            }
+            return logits
+        }
+    }
+
+    @Test func forksMatchIndependentSamplingIncludingTiesAndRandomDraws() throws {
+        var settings = ChickenRiceDefaults.decoding(task: .transcribe)
+        settings.usesTimestamps = false
+        settings.maximumGeneratedTokenCount = 5
+        settings.bestOf = 1
+        let reference = WindowDecoder(tokenizer: tokenizer, settings: settings)
+        let independent = ForkingSession(tokenizer)
+        let prompt = try reference.preparePrompt(independent)
+        var referenceRNG = SeededRandomNumberGenerator(seed: 42)
+        let count = 12
+        let candidates = try (0..<count).map { _ in
+            try reference.decode(independent, prompt: prompt, temperature: 1, generator: &referenceRNG)
+        }
+        try #require(Set(candidates.map(\.tokens)).count == 2)
+        let first = try #require(candidates.first)
+        #expect(candidates.allSatisfy { $0.sumLogProbability == first.sumLogProbability })
+        var expectedPrefixes = Array(independent.prefixes.prefix(4))
+        for index in 1..<count where candidates[index].tokens != candidates[index - 1].tokens {
+            // On each fork only the first token is shared, and the rest must
+            // be rewritten, including the common token after the fork.
+            expectedPrefixes += independent.prefixes[(index * 4 + 1)..<(index * 4 + 4)]
+        }
+
+        settings.bestOf = count
+        let cached = ForkingSession(tokenizer)
+        var generator = SeededRandomNumberGenerator(seed: 42)
+        let result = try WindowDecoder(tokenizer: tokenizer, settings: settings)
+            .decode(cached, temperature: 1, generator: &generator)
+        #expect(result == first)
+        #expect(generator.next() == referenceRNG.next())
+        #expect(cached.prefixes == expectedPrefixes)
+        #expect(cached.prefixes.count < independent.prefixes.count)
+    }
+
     @Test func stopsDuringAnUnfinishedWindow() async throws {
         let decoder = decoder()
         let sessionSize = tokenizer.vocabularySize

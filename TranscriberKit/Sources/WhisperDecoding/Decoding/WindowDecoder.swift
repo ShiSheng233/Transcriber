@@ -76,14 +76,12 @@ public struct WindowDecoder: Sendable {
         _ session: any WhisperDecoderSession, prompt: Prompt,
         temperature: Float, generator: inout some RandomNumberGenerator
     ) throws -> WindowDecodingResult {
-        let firstStepLogits = prompt.firstLogits
-        let promptLength = prompt.length
-
         let sampler: any TokenSampler = temperature > 0 ? TemperatureSampler(temperature: temperature) : GreedySampler()
         let hypothesisCount = temperature > 0 ? settings.bestOf : 1
-        var best = try generate(session, firstStepLogits: firstStepLogits, promptLength: promptLength, sampler: sampler, generator: &generator)
+        var prefix = PrefixCache(hypothesisCount: hypothesisCount, vocabularySize: tokenizer.vocabularySize)
+        var best = try generate(session, prompt: prompt, prefix: &prefix, sampler: sampler, generator: &generator)
         for _ in 1..<hypothesisCount {
-            let hypothesis = try generate(session, firstStepLogits: firstStepLogits, promptLength: promptLength, sampler: sampler, generator: &generator)
+            let hypothesis = try generate(session, prompt: prompt, prefix: &prefix, sampler: sampler, generator: &generator)
             if hypothesis.normalizedScore > best.normalizedScore {
                 best = hypothesis
             }
@@ -99,29 +97,69 @@ public struct WindowDecoder: Sendable {
 
     private func generate(
         _ session: any WhisperDecoderSession,
-        firstStepLogits: [Float],
-        promptLength: Int,
+        prompt: Prompt,
+        prefix: inout PrefixCache,
         sampler: any TokenSampler,
         generator: inout some RandomNumberGenerator
     ) throws -> Hypothesis {
         var tokens: [Int] = []
         var sumLogProbability: Float = 0
-        var logits = firstStepLogits
         for stepIndex in 0..<settings.maximumGeneratedTokenCount {
             try Task.checkCancellation()
-            let logProbabilities = pipeline.logProbabilities(from: logits, step: DecodingStep(index: stepIndex, generatedTokens: tokens))
+            let logProbabilities = try prefix.probabilities(after: tokens) {
+                let logits: [Float]
+                if let previous = tokens.last {
+                    logits = try session.logits(appending: [previous], afterPrefixOf: prompt.length + stepIndex - 1)
+                    try Task.checkCancellation()
+                } else {
+                    logits = prompt.firstLogits
+                }
+                return pipeline.logProbabilities(from: logits, step: DecodingStep(index: stepIndex, generatedTokens: tokens))
+            }
+            // Even a prefix hit needs an independent draw in the original RNG order.
             let token = sampler.sample(from: logProbabilities, using: &generator)
             sumLogProbability += logProbabilities[token]
             if token == tokenizer.specialTokens.endOfText {
+                prefix.end(at: stepIndex)
                 break
             }
             tokens.append(token)
-            let isLastStep = stepIndex + 1 == settings.maximumGeneratedTokenCount
-            if !isLastStep {
-                logits = try session.logits(appending: [token], afterPrefixOf: promptLength + tokens.count - 1)
-            }
         }
         return Hypothesis(tokens: tokens, sumLogProbability: sumLogProbability)
+    }
+
+    /// Only the last path is still present in this session's KV cache. Each
+    /// row holds the untempered distribution *after* a prefix, including the
+    /// empty prefix. The cache lives for just one temperature attempt.
+    private struct PrefixCache {
+        private static let maximumRows = 5  // prompt plus four generated positions
+        private static let byteBudget = 1 << 20
+        private let capacity: Int
+        private var rows: [(lastToken: Int?, probabilities: [Float])] = []
+
+        init(hypothesisCount: Int, vocabularySize: Int) {
+            capacity = hypothesisCount > 1
+                ? min(Self.maximumRows, Self.byteBudget / MemoryLayout<Float>.stride / vocabularySize)
+                : 0
+        }
+
+        mutating func probabilities(after tokens: [Int], compute: () throws -> [Float]) rethrows -> [Float] {
+            let index = tokens.count
+            guard index < capacity else { return try compute() }
+            if index < rows.count {
+                // Earlier positions were checked in order. A fork invalidates
+                // the entire suffix even if the paths later emit the same token.
+                if rows[index].lastToken == tokens.last { return rows[index].probabilities }
+                rows.removeSubrange(index...)
+            }
+            let result = try compute()
+            rows.append((tokens.last, result))
+            return result
+        }
+
+        mutating func end(at index: Int) {
+            if index + 1 < rows.count { rows.removeSubrange((index + 1)...) }
+        }
     }
 
     private static func probability(of token: Int, in logits: [Float]) -> Float {
