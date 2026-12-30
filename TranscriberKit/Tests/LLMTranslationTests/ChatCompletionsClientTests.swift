@@ -185,11 +185,48 @@ struct ChatCompletionsClientTests {
         #expect(ChatCompletionsClient.extractingJSONObject(Data("  reply: {\"lines\": [ \n".utf8)) == Data("reply: {\"lines\": [".utf8))
     }
 
+    private func event(_ text: String) throws -> String {
+        let data = try JSONSerialization.data(withJSONObject: ["choices": [["delta": ["content": text]]]])
+        return "data: \(String(decoding: data, as: UTF8.self))\n\n"
+    }
+
+    @Test func unfinishedReasoningNeverAnswersOrCachesABatch() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let service = client([
+            .init(status: 200, body: #"{"choices":[{"message":{"content":"<think>draft: {\"lines\":[{\"id\":0,\"text\":\"draft\"}]}"}}]}"#),
+            .init(status: 200, body: #"{"choices":[{"message":{"content":"{\"lines\":[{\"id\":0,\"text\":\"final\"}]}"}}]}"#),
+        ])
+        let refiner = SubtitleRefiner(client: service, configuration: .init(model: "test"), cache: .init(directory: directory))
+        let input = [TimedText(start: .zero, end: AudioTime(seconds: 1), text: "original")]
+        let first = try await refiner.refine(input, job: .polishChinese)
+        let cached = try await refiner.refine(input, job: .polishChinese)
+        #expect(first.answeredLines == [0: "final"])
+        #expect(cached.answeredLines == first.answeredLines)
+        #expect(cached.reusedBatchCount == 1)
+        #expect(MockURLProtocol.state.withLock { $0.requests.count } == 2)
+    }
+
+    @Test func filtersReasoningAcrossEventsBeforePreviewAndResetsOnRetry() async throws {
+        let draft = try event("<tHi") + event(#"Nk>{"lines":[{"id":0,"text":"draft"}]}"#)
+        let final = try draft + event("</THI") + event(#"NK>{"lines":[{"id":"0","text":"你\"#)
+            + event(#""<think>好</think>"}]}"#) + "data: [DONE]\n\n"
+        let service = client([
+            .init(status: 200, body: draft, contentType: "text/event-stream"),
+            .init(status: 200, body: final, contentType: "text/event-stream"),
+        ])
+        let previews = Mutex<[[Int: String]]>([])
+        let input = [TimedText(start: .zero, end: AudioTime(seconds: 1), text: "original")]
+        let result = try await SubtitleRefiner(client: service, configuration: .init(model: "test"))
+            .refine(input, job: .polishChinese) { batch in
+                if batch.isPreview { previews.withLock { $0.append(batch.lines) } }
+            }
+        #expect(result.answeredLines == [0: "你\"<think>好</think>"])
+        #expect(previews.withLock { $0 } == [result.answeredLines])
+        #expect(MockURLProtocol.state.withLock { $0.requests.count } == 2)
+    }
+
     @Test func previewsCompleteLinesAcrossFragmentsAndReplacesInterruptedResults() async throws {
-        func event(_ text: String) throws -> String {
-            let data = try JSONSerialization.data(withJSONObject: ["choices": [["delta": ["content": text]]]])
-            return "data: \(String(decoding: data, as: UTF8.self))\n\n"
-        }
         let interrupted = try event(#"{"lines":[{"id":0,"text":"暂定"},"#)
             + #"data: {"error":{"message":"overloaded","code":503}}"# + "\n\n"
         let stream = try event(#"{"lines":[{"id":0,"text":"你}\"#)
@@ -240,7 +277,7 @@ struct ChatCompletionsClientTests {
         #expect(MockURLProtocol.state.withLock { $0.requests.count } == 2)
     }
 
-    @Test(arguments: [#"{"choices":[]}"#, #"{"choices":[{"message":{"content":"truncated"}}]}"#])
+    @Test(arguments: [#"{"choices":[]}"#, #"{"choices":[{"message":{"content":"truncated"}}]}"#, #"{"choices":["#])
     func repairsFormatFailuresTwiceBeforeSucceeding(_ badBody: String) async throws {
         let invalid = MockURLProtocol.Response(status: 200, body: badBody)
         let service = client([
@@ -251,6 +288,26 @@ struct ChatCompletionsClientTests {
         let result = try await SubtitleRefiner(client: service, configuration: .init(model: "test")).refine(input, job: .polishChinese)
         #expect(result.answeredLines == [0: "valid"])
         #expect(MockURLProtocol.state.withLock { $0.requests.count } == 3)
+    }
+
+    @Test func malformedEventAndEnvelopeShareTheRemainingRepairBudget() async throws {
+        let service = client([
+            .init(status: 200, body: #"{"choices":[{"message":{"content":"{\"lines\":[{\"id\":0,\"text\":\"first\"}]}"}}]}"#),
+            .init(status: 200, body: "data: {\"choices\":[\n\n", contentType: "text/event-stream"),
+            .init(status: 200, body: #"{"choices":["#),
+        ])
+        let input = ["a", "b"].map { TimedText(start: .zero, end: AudioTime(seconds: 1), text: $0) }
+        let result = try await SubtitleRefiner(client: service, configuration: .init(model: "test")).refine(input, job: .polishChinese)
+        #expect(result.segments.map(\.text) == ["first", "b"])
+        #expect(result.firstFailure != nil)
+        let requests = try requestBodies()
+        #expect(requests.count == 3)
+        for request in requests.dropFirst() {
+            let messages = try #require(request["messages"] as? [[String: Any]])
+            let content = try #require(messages.last?["content"] as? String)
+            let payload = try #require(try JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: Any])
+            #expect((payload["lines"] as? [[String: Any]])?.compactMap { $0["id"] as? Int } == [1])
+        }
     }
 
     @Test func retriesBothTransportAndServiceTimeouts() async throws {

@@ -129,8 +129,9 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
                 let query = try makeQuery(model: model, messages: messages, schemaName: schemaName, schema: schema, temperature: temperature, mode: mode)
                 let request = try completionRequest(query, requiresSchema: mode == .jsonSchema)
                 let content = try await streamedContent(of: request, onDelta: onDelta)
+                guard !content.isEmpty else { throw LLMServiceError.emptyResponse }
                 workingModes.withLock { $0[model] = mode }
-                return Self.extractingJSONObject(content)
+                return content
             } catch let error as LLMServiceError {
                 guard case .requestFailed(let status, _) = error, [400, 422].contains(status),
                       let next = OutputMode(rawValue: mode.rawValue + 1) else { throw error }
@@ -220,14 +221,13 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
     }
 
     static func extractingJSONObject(_ content: Data) -> Data {
-        var text = String(decoding: content, as: UTF8.self)
-        if text.range(of: "<think>", options: .caseInsensitive) != nil {
-            let thinkingOrString = /(?is)<think>.*?<\/think>|"(?:[^"\\]|\\.)*"/
-            text = text.replacing(thinkingOrString) { match in
-                match.output.hasPrefix("<") ? "" : String(match.output)
-            }
-        }
-        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var filter = ReasoningFilter()
+        let visible = filter.append(String(decoding: content, as: UTF8.self))
+        return extractObject(from: visible + filter.remainder)
+    }
+
+    private static func extractObject(from visible: String) -> Data {
+        var text = visible.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("```"), text.hasSuffix("```"),
            let openingLine = text.firstIndex(where: \.isNewline), openingLine < text.index(text.endIndex, offsetBy: -3) {
             text = text[text.index(after: openingLine)..<text.index(text.endIndex, offsetBy: -3)]
@@ -281,7 +281,7 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
         }
     }
 
-    /// The message text of a streamed (server-sent events) or plain reply.
+    /// Extract the object from a streamed (server-sent events) or plain reply.
     private func streamedContent(of request: URLRequest, onDelta: (String?) -> Void) async throws -> Data {
         try await withRetries {
             onDelta(nil)
@@ -294,9 +294,10 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
                     data.append(byte)
                 }
                 try Self.check(response, data: data)
-                return try Self.messageContent(from: data)
+                return Self.extractingJSONObject(try Self.messageContent(from: data))
             }
-            var content = Data()
+            var filter = ReasoningFilter()
+            var content = ""
             let decoder = JSONDecoder()
             // SSE keep-alives reset URLSession's idle timeout even when the
             // provider stops sending events. Count only data as progress.
@@ -319,14 +320,17 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
                     throw error.failure()
                 }
                 if let text = chunk.choices?.first?.delta?.content, !text.isEmpty {
-                    content.append(contentsOf: text.utf8)
-                    onDelta(text)
+                    let visible = filter.append(text)
+                    guard !visible.isEmpty else { continue }
+                    content += visible
+                    onDelta(visible)
                 }
             }
-            guard !content.isEmpty else {
-                throw LLMServiceError.emptyResponse
+            if !filter.remainder.isEmpty {
+                content += filter.remainder
+                onDelta(filter.remainder)
             }
-            return content
+            return Self.extractObject(from: content)
         }
     }
 

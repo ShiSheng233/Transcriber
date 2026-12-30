@@ -11,7 +11,7 @@ import TranscriberCore
 /// context lines the scene already answered carry that answer too. Within a
 /// scene (lines without a long pause) batches go one after another, each
 /// with the summaries the model wrote for the earlier ones; scenes run at
-/// the same time. The model gets one more attempt at an incomplete reply;
+/// the same time. Incomplete replies get up to `maxFormatRetries` repairs;
 /// lines without usable answers keep their original text. A failed request
 /// also leaves its batch's lines unchanged and is counted in the result.
 /// A rejected key, no credits, or every batch failing ends the whole run.
@@ -54,7 +54,8 @@ public struct SubtitleRefiner: Sendable {
         public var maxFormatRetries = 2
         public var contextLineCount = 8
         /// Scenes in flight at once.
-        public var concurrentSceneCount = 4
+        package static let defaultConcurrentSceneCount = 4
+        public var concurrentSceneCount = Self.defaultConcurrentSceneCount
         public var temperature = 0.3
         /// A pause this long starts a new scene (PySubtrans' `scene_threshold`,
         /// WhisperJAV's default of 120 s).
@@ -402,6 +403,7 @@ public struct SubtitleRefiner: Sendable {
                 sceneSoFar: request.sceneSoFar, earlierBatches: request.earlierBatches
             ))
             let data: Data
+            let reply: SubtitlePrompt.Reply
             var stream = SubtitleStream()
             var preview = BatchAnswer()
             do {
@@ -427,22 +429,18 @@ public struct SubtitleRefiner: Sendable {
                     if !updates.isEmpty { context.report(batch, lines: updates, preview: true) }
                 }
                 try Task.checkCancellation()
+                reply = try JSONDecoder().decode(SubtitlePrompt.Reply.self, from: data)
             } catch where Task.isCancelled {
                 throw CancellationError()
             } catch LLMServiceError.emptyResponse where !isLastAttempt {
                 continue
+            } catch is DecodingError where !isLastAttempt {
+                // A truncated HTTP envelope, SSE event or subtitle object uses
+                // the same repair budget, always asking only for pending IDs.
+                continue
             } catch where best.count > 0 && !Self.endsTheRun(error) {
                 best.repairFailure = error.localizedDescription
                 break  // Keep the usable answers from earlier attempts.
-            }
-            let reply: SubtitlePrompt.Reply
-            do {
-                reply = try JSONDecoder().decode(SubtitlePrompt.Reply.self, from: data)
-            } catch {
-                if !isLastAttempt { continue }
-                guard best.count > 0 else { throw error }
-                best.repairFailure = error.localizedDescription
-                break
             }
             let acceptedCount = best.count
             if acceptedCount == 0 {
