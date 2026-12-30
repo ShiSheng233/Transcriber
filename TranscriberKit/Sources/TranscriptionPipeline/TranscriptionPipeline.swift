@@ -115,9 +115,11 @@ public struct TranscriptionPipeline: Sendable {
     private let detectSpeech: DetectSpeech?
     private let recognizer: Recognizer
     private let settings: Settings
+    private let chunkSlots: PipelineSlots
 
     public init(vadModel: WhisperVADModel, segmentGenerator: SegmentGenerator, settings: Settings = .chickenRice) {
         self.settings = settings
+        self.chunkSlots = PipelineSlots(count: settings.concurrentChunkCount)
         let detector = VoiceActivityDetector(model: vadModel, settings: settings.vad)
         self.detectSpeech = detector.speechSpans(in:)
         let spectrogram = LogMelSpectrogram(melBandCount: segmentGenerator.backend.melBandCount, framing: .wholeSignal)
@@ -155,6 +157,7 @@ public struct TranscriptionPipeline: Sendable {
         recognizeGroup: @escaping @Sendable ([Float], Bool, String) async throws -> GroupTranscript?
     ) {
         self.settings = settings
+        self.chunkSlots = PipelineSlots(count: settings.concurrentChunkCount)
         self.detectSpeech = detectSpeech
         recognizer = .groups(GroupTranscriber(recognize: { signal, _, dropsRepetitionLoops, context in
             guard let transcript = try await recognizeGroup(signal, dropsRepetitionLoops, context), !transcript.text.isEmpty else {
@@ -170,7 +173,7 @@ public struct TranscriptionPipeline: Sendable {
         progress: @escaping @Sendable (Progress) -> Void = { _ in }
     ) async throws -> [TimedText] {
         let decoder = MediaDecoder(timestampHandling: options.timestampHandling)
-        let audio = try await MediaRead.run { try decoder.decodeAudio(at: url, read: $0) }
+        let audio = try await MediaRead.run(for: url) { try decoder.decodeAudio(at: url, read: $0) }
         return try await transcribe(audio: audio, options: options, progress: progress)
     }
 
@@ -205,7 +208,7 @@ public struct TranscriptionPipeline: Sendable {
         let sliceEnd = end + Self.rangeContext
         guard sliceEnd > offset else { return [] }
         let decoder = MediaDecoder(timestampHandling: options.timestampHandling)
-        let slice = try await MediaRead.run { try decoder.decodeAudio(at: url, in: offset..<sliceEnd, read: $0) }
+        let slice = try await MediaRead.run(for: url, priority: .interactive) { try decoder.decodeAudio(at: url, in: offset..<sliceEnd, read: $0) }
         guard !slice.isEmpty else { return [] }
         let segments = try await transcribe(samples: slice, options: options)
         return segments.compactMap { segment in
@@ -323,7 +326,7 @@ public struct TranscriptionPipeline: Sendable {
             func startNextChunk() {
                 let chunk = chunks[nextChunk]
                 group.addTask {
-                    (chunk.index, try await transcribe(chunk))
+                    (chunk.index, try await chunkSlots.run { try await transcribe(chunk) })
                 }
                 nextChunk += 1
             }
