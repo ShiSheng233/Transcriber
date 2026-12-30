@@ -154,6 +154,10 @@ let package = Package(
             resources: [.copy("Fixtures")]
         ),
         .testTarget(
+            name: "WhisperMLXTests",
+            dependencies: ["WhisperMLX"]
+        ),
+        .testTarget(
             name: "WhisperDecodingTests",
             dependencies: ["WhisperDecoding", "TranscriberCore"],
             resources: [.copy("Fixtures")]

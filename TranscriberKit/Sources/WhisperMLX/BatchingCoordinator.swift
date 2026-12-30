@@ -1,83 +1,101 @@
 import Foundation
 
-/// Groups single-token decode requests from concurrent sessions into batched
-/// steps (dynamic batching).
-///
-/// A caller waits until every active session has a request pending, or until
-/// `gatherTimeout` passes; then one waiting caller runs the step for all
-/// pending requests and wakes the others. All MLX work goes through `run`,
-/// one piece at a time.
+/// One scheduler owns the encoder and the decoder. While either is running,
+/// callers can still join the next batch. Only start the gather timeout once
+/// the GPU is available, so a long encode cannot exhaust the next batch's wait.
 final class BatchingCoordinator: @unchecked Sendable {
-    // @unchecked: all mutable state is guarded by `condition`.
-    private let condition = NSCondition()
-    private let gatherTimeout: TimeInterval
-    private var activeSessionCount = 0
-    private var pending: [(request: DecoderSlotBatch.StepRequest, ticket: Int)] = []
-    private var results: [Int: [Float]] = [:]
-    private var nextTicket = 0
-    private var isStepRunning = false
-    private let batch: DecoderSlotBatch
-    private let mlxLock = NSLock()
+    // The condition guards the scheduler and each ticket's result. Only the
+    // caller holding the busy flag may touch the network or the KV cache.
+    private final class Ticket {
+        let request: DecoderSlotBatch.StepRequest
+        var result: [Float]?
 
-    init(batch: DecoderSlotBatch, gatherTimeout: TimeInterval = 0.002) {
-        self.batch = batch
-        self.gatherTimeout = gatherTimeout
+        init(_ request: DecoderSlotBatch.StepRequest) {
+            self.request = request
+        }
     }
 
-    func sessionStarted() {
-        condition.withLock { activeSessionCount += 1 }
+    private let condition = NSCondition()
+    private let gatherTimeout: TimeInterval
+    private let step: ([DecoderSlotBatch.StepRequest]) -> [[Float]]
+    private var activeSessionCount = 0
+    private var waitingEncoders = 0
+    private var busy = false
+    private var pending: [Ticket] = []
+    private var deadline: Date?
+
+    init(gatherTimeout: TimeInterval = 0.002, step: @escaping ([DecoderSlotBatch.StepRequest]) -> [[Float]]) {
+        self.gatherTimeout = gatherTimeout
+        self.step = step
+    }
+
+    /// Each encoder already holds a slot, so at most three other windows can
+    /// be ahead of a pending decoder. Let them join its first forward pass.
+    func encode(_ work: () throws -> Void) throws {
+        condition.lock()
+        waitingEncoders += 1
+        while busy { condition.wait() }
+        waitingEncoders -= 1
+        busy = true
+        condition.unlock()
+
+        let result = Result {
+            try Task.checkCancellation()
+            try work()
+        }
+        condition.withLock {
+            if case .success = result { activeSessionCount += 1 }
+            busy = false
+            deadline = nil
+            condition.broadcast()
+        }
+        try result.get()
     }
 
     func sessionEnded() {
         condition.withLock {
             activeSessionCount -= 1
-            condition.broadcast()  // waiting callers may now be everyone
+            condition.broadcast()
         }
-    }
-
-    /// Runs other MLX work (encoding) without overlapping a step.
-    func run<T>(_ work: () throws -> T) rethrows -> T {
-        mlxLock.lock()
-        defer { mlxLock.unlock() }
-        return try work()
     }
 
     func logits(for request: DecoderSlotBatch.StepRequest) -> [Float] {
+        let ticket = Ticket(request)
         condition.lock()
-        let ticket = nextTicket
-        nextTicket += 1
-        pending.append((request, ticket))
-        condition.broadcast()
-
-        let deadline = Date().addingTimeInterval(gatherTimeout)
+        defer { condition.unlock() }
+        pending.append(ticket)
         while true {
-            if let logits = results.removeValue(forKey: ticket) {
-                condition.unlock()
-                return logits
+            if let result = ticket.result { return result }
+            if busy || waitingEncoders > 0 {
+                condition.wait()
+                continue
             }
-            let everyoneWaiting = pending.count >= activeSessionCount
-            if !isStepRunning && (everyoneWaiting || Date() >= deadline) {
-                runStep()
-            } else {
-                condition.wait(until: isStepRunning ? .distantFuture : deadline)
+            if pending.count < activeSessionCount {
+                let until = deadline ?? Date().addingTimeInterval(gatherTimeout)
+                if Date() < until {
+                    deadline = until
+                    condition.wait(until: until)
+                    continue
+                }
             }
+            runStep()
         }
     }
 
-    /// Called with `condition` locked; unlocks it while the GPU works.
+    /// Called with the condition locked and the device free. The last
+    /// arriving caller can run the batch without waking a separate worker.
     private func runStep() {
-        let stepRequests = pending
-        pending.removeAll()
-        isStepRunning = true
+        let tickets = pending
+        pending = []
+        busy = true
+        deadline = nil
         condition.unlock()
 
-        let stepLogits = run { batch.step(stepRequests.map(\.request)) }
+        let results = step(tickets.map(\.request))
 
         condition.lock()
-        for (entry, logits) in zip(stepRequests, stepLogits) {
-            results[entry.ticket] = logits
-        }
-        isStepRunning = false
+        for (ticket, logits) in zip(tickets, results) { ticket.result = logits }
+        busy = false
         condition.broadcast()
     }
 }

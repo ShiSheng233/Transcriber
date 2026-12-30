@@ -71,7 +71,7 @@ public final class WhisperMLXBackend: WhisperBackend, @unchecked Sendable {
         self.network = network
         self.dtype = dtype
         self.configuration = configuration
-        self.coordinator = BatchingCoordinator(batch: batch)
+        self.coordinator = BatchingCoordinator(step: batch.step)
         self.freeSlots = Array((0..<slotCount).reversed())
         self.batch = batch
     }
@@ -91,19 +91,20 @@ public final class WhisperMLXBackend: WhisperBackend, @unchecked Sendable {
     public func makeSession(window: LogMelFeatures) throws -> any WhisperDecoderSession {
         try Task.checkCancellation()
         let slot = borrowSlot()
-        if Task.isCancelled {
+        do {
+            try coordinator.encode {
+                // LogMelFeatures is band major; the encoder takes [batch, frames, bands].
+                let mel = MLXArray(window.values, [1, window.melBandCount, window.frameCount])
+                    .transposed(0, 2, 1)
+                    .asType(dtype)
+                let audioFeatures = network.encoder(mel)
+                batch.load(audioFeatures: audioFeatures, into: slot)
+                try Task.checkCancellation()
+            }
+        } catch {
             returnSlot(slot)
-            throw CancellationError()
+            throw error
         }
-        coordinator.run {
-            // LogMelFeatures is band major; the encoder takes [batch, frames, bands].
-            let mel = MLXArray(window.values, [1, window.melBandCount, window.frameCount])
-                .transposed(0, 2, 1)
-                .asType(dtype)
-            let audioFeatures = network.encoder(mel)
-            batch.load(audioFeatures: audioFeatures, into: slot)
-        }
-        coordinator.sessionStarted()
         return WhisperMLXSession(slot: slot, contextLength: configuration.textContextLength, coordinator: coordinator) { [weak self] in
             self?.returnSlot(slot)
         }
