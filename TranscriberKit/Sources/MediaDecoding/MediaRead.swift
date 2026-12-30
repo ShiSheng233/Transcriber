@@ -1,5 +1,5 @@
 import Darwin
-import Dispatch
+import Foundation
 import libavformat
 import Synchronization
 
@@ -11,7 +11,12 @@ package final class MediaRead: Sendable {
         case cancelled
     }
 
-    private static let workers = DispatchQueue(label: "MediaRead", qos: .utility, attributes: .concurrent)
+    package enum Priority: Int, Sendable {
+        case interactive, current, analysis, prefetch
+    }
+
+    private static let scheduler = MediaReadScheduler()
+    private let interrupted = Mutex(false)
     private let state = Mutex<State>(.pending)
 
     package init() {}
@@ -20,6 +25,7 @@ package final class MediaRead: Sendable {
     /// stuck in the kernel. Only the worker owns the input and closes it; the
     /// cancelled caller can leave without waiting for the worker to return.
     package static func run<Value: Sendable>(
+        for url: URL? = nil, priority: Priority = .current,
         _ operation: @escaping @Sendable (MediaRead) throws -> Value
     ) async throws -> Value {
         let read = MediaRead()
@@ -34,7 +40,7 @@ package final class MediaRead: Sendable {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                workers.async {
+                let request = MediaReadScheduler.Request(read: read, priority: priority) {
                     let result = Result {
                         try read.checkCancellation()
                         return try operation(read)
@@ -46,6 +52,7 @@ package final class MediaRead: Sendable {
                     }
                     if shouldResume { continuation.resume(with: result) }
                 }
+                scheduler.submit(request, for: url)
             }
         } onCancel: {
             let resume = read.state.withLock { state -> (@Sendable () -> Void)? in
@@ -55,13 +62,18 @@ package final class MediaRead: Sendable {
                 return nil
             }
             resume?()
+            if url != nil { scheduler.removeWaiting(read) }
         }
         try Task.checkCancellation()
         return value
     }
 
-    private var isCancelled: Bool {
-        Task.isCancelled || state.withLock {
+    func interruptPrefetch() {
+        interrupted.withLock { $0 = true }
+    }
+
+    var isCancelled: Bool {
+        Task.isCancelled || interrupted.withLock { $0 } || state.withLock {
             if case .cancelled = $0 { return true }
             return false
         }
