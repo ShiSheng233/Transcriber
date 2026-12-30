@@ -6,6 +6,15 @@ import Testing
 struct WhisperCommandsTests {
     private let folder = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
 
+    @Test(arguments: [false, true])
+    func overwritingRequiresAnExplicitFlag(_ enabled: Bool) throws {
+        let flags = enabled ? ["--overwrite"] : []
+        let media = try TranscriberCLI.parseAsRoot(["transcribe"] + flags + ["movie.mkv"])
+        let subtitles = try TranscriberCLI.parseAsRoot(["translate", "--llm-model", "test"] + flags + ["movie.srt"])
+        #expect((media as? TranscribeCommand)?.overwrite == enabled)
+        #expect((subtitles as? TranslateCommand)?.overwrite == enabled)
+    }
+
     @Test func transcriptionKeepsPipelineOptionsWithoutRequiringAnEngine() throws {
         let parsed = try TranscriberCLI.parseAsRoot([
             "transcribe", "--model", "whisper-ja-1.5b", "--models-directory", "local",

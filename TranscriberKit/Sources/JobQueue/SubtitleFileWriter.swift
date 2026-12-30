@@ -15,11 +15,11 @@ public struct OutputSettings: Hashable, Sendable, Codable {
 }
 
 /// Exports new subtitle files or saves edits to a job's existing files.
-enum SubtitleFileWriter {
+package enum SubtitleFileWriter {
     /// Reserve a whole set together so all formats for a job use the same stem.
     /// Use a numbered stem if any destination is on disk or reserved by a job.
-    static func destinations(for sourceURL: URL, settings: OutputSettings, nameSuffix: String,
-                             reserved: Set<String>) -> [URL] {
+    package static func destinations(for sourceURL: URL, settings: OutputSettings, nameSuffix: String,
+                                     reserved: Set<String>, overwrite: Bool = false) -> [URL] {
         let directory = settings.directory ?? sourceURL.deletingLastPathComponent()
         let stem = sourceURL.deletingPathExtension().lastPathComponent + nameSuffix
         var number = 1
@@ -27,18 +27,18 @@ enum SubtitleFileWriter {
             let name = number == 1 ? stem : "\(stem) (\(number))"
             let urls = settings.formats.map { directory.appendingPathComponent("\(name).\($0.fileExtension)") }
             let keys = urls.map(pathKey)
-            if reserved.isDisjoint(with: keys), !urls.contains(where: { FileManager.default.fileExists(atPath: $0.path) }) {
+            if reserved.isDisjoint(with: keys), overwrite || !urls.contains(where: { FileManager.default.fileExists(atPath: $0.path) }) {
                 return urls
             }
             number += 1
         }
     }
 
-    static func pathKey(_ url: URL) -> String {
+    package static func pathKey(_ url: URL) -> String {
         url.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
     }
 
-    static func export(_ segments: [TimedText], originals: [String?], to urls: [URL]) throws {
+    package static func export(_ segments: [TimedText], originals: [String?], to urls: [URL], spatialASS: Bool = false) throws {
         if let directory = urls.first?.deletingLastPathComponent() {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }
@@ -46,7 +46,7 @@ enum SubtitleFileWriter {
         do {
             for url in urls {
                 guard let format = format(of: url) else { continue }
-                let text = SubtitleRenderer.render(segments, as: format, originals: originals)
+                let text = SubtitleRenderer.render(segments, as: format, originals: originals, spatialASS: spatialASS)
                 try Data(text.utf8).write(to: url, options: .withoutOverwriting)
                 written.append(url)
             }
@@ -78,8 +78,9 @@ enum SubtitleFileWriter {
     }
 
     /// Text usable in a file name ("简体中文" stays, "/" and ":" go).
-    static func safeNamePart(_ text: String) -> String {
-        let cleaned = text.components(separatedBy: CharacterSet(charactersIn: "/:\\")).joined(separator: "-")
+    package static func safeNamePart(_ text: String) -> String {
+        let invalid = CharacterSet(charactersIn: "/:\\").union(.controlCharacters)
+        let cleaned = text.components(separatedBy: invalid).joined(separator: "-")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return cleaned.isEmpty ? "translated" : cleaned
     }

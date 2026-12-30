@@ -20,13 +20,18 @@ struct TranslateCommand: AsyncParsableCommand {
     @Flag(help: "Write the original under each translated line (bilingual subtitles).")
     var bilingual = false
 
+    @Flag(help: "Replace existing output files. By default, use numbered names when a file exists.")
+    var overwrite = false
+
     @Argument(help: "Subtitle files.")
     var inputs: [String]
 
     func run() async throws {
         let refiner = SubtitleRefiner(client: try endpoint.makeClient(), configuration: .init(model: llmModel))
-        for input in inputs {
-            let url = URL(fileURLWithPath: input)
+        let files = inputs.map { URL(fileURLWithPath: $0) }
+        var writer = BatchSubtitleWriter(inputs: files, overwrite: overwrite)
+        for url in files {
+            try Task.checkCancellation()
             let original = try SubtitleParser.parse(fileAt: url)
             print("\(url.lastPathComponent): \(original.count) subtitles")
             let result = try await refiner.refine(original, job: .translateSubtitles(targetLanguage: language)) { batch in
@@ -36,11 +41,12 @@ struct TranslateCommand: AsyncParsableCommand {
             if unanswered > 0 {
                 print("  warning: \(unanswered) of \(original.count) lines kept their original text (\(result.firstFailure ?? "incomplete reply"))")
             }
-            let translated = result.segments
-            let outputURL = url.deletingLastPathComponent().appendingPathComponent("\(url.deletingPathExtension().lastPathComponent).\(language).srt")
+            try Task.checkCancellation()
             let originals = bilingual ? original.map(\.text) : []
-            try SubtitleRenderer.render(translated, as: .srt, originals: originals).write(to: outputURL, atomically: true, encoding: .utf8)
-            print("  wrote \(outputURL.path)")
+            let outputs = try writer.write(
+                result.segments, originals: originals, for: url, to: url.deletingLastPathComponent(), formats: [.srt], language: language
+            )
+            for output in outputs { print("  wrote \(output.path)") }
         }
     }
 }

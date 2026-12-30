@@ -11,7 +11,7 @@ import TranscriptionPipeline
 struct TranscribeCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "transcribe",
-        abstract: "Run the full pipeline on media files and write subtitles next to them or into --output-dir."
+        abstract: "Run the full pipeline on media files and write subtitles next to them or into --output-directory."
     )
 
     @Option(help: "Directory holding one folder per model and vad/ (default: the repository's Models).")
@@ -28,6 +28,9 @@ struct TranscribeCommand: AsyncParsableCommand {
 
     @Option(help: "Write subtitles here instead of next to each input.")
     var outputDirectory: String?
+
+    @Flag(help: "Replace existing output files. By default, use numbered names when a file exists.")
+    var overwrite = false
 
     @Flag(inversion: .prefixedNo, help: "Use ASMR VAD before Cohere Transcribe 2 word alignment (off by default).")
     var vad: Bool?
@@ -135,9 +138,10 @@ struct TranscribeCommand: AsyncParsableCommand {
             ),
             enhanceAudioForVAD: enhanceVAD
         )
-        var subtitleWriter = BatchSubtitleWriter()
-        for input in inputs {
-            let inputURL = URL(fileURLWithPath: input)
+        let files = inputs.map { URL(fileURLWithPath: $0) }
+        var subtitleWriter = BatchSubtitleWriter(inputs: files, overwrite: overwrite)
+        for inputURL in files {
+            try Task.checkCancellation()
             let start = ContinuousClock.now
             let fileName = inputURL.lastPathComponent
             let decodedDuration = Mutex(AudioTime.zero)
@@ -162,13 +166,16 @@ struct TranscribeCommand: AsyncParsableCommand {
 
             var originals: [String?] = []
             if let llmModel {
-                (segments, originals) = try await refineWithLLM(segments, recognitionModel: recognitionModel, model: llmModel)
+                (segments, originals) = try await Self.refineOrKeepTranscript(segments, fileName: fileName) { transcript in
+                    try await refineWithLLM(transcript, recognitionModel: recognitionModel, model: llmModel)
+                }
             }
             if spatialAss && subtitleFormats.contains(.ass) {
                 let analyzer = StereoPanAnalyzer(timestampHandling: joinAudioFrames ? .joinFrames : .followTimestamps)
                 segments = try analyzer.analyze(mediaAt: inputURL, segments: segments)
             }
 
+            try Task.checkCancellation()
             let directory = outputDirectory.map { URL(fileURLWithPath: $0) } ?? inputURL.deletingLastPathComponent()
             let outputs = try subtitleWriter.write(
                 segments, originals: originals, for: inputURL, to: directory, formats: subtitleFormats, spatialASS: spatialAss
@@ -176,6 +183,27 @@ struct TranscribeCommand: AsyncParsableCommand {
             for outputURL in outputs {
                 print("  wrote \(outputURL.path)")
             }
+        }
+    }
+
+    /// Translation is optional in transcribe. A failed provider should not
+    /// discard a completed recognition or prevent later media from running.
+    static func refineOrKeepTranscript(
+        _ transcript: [TimedText], fileName: String,
+        warn: (String) -> Void = { FileHandle.standardError.write(Data(($0 + "\n").utf8)) },
+        refine: ([TimedText]) async throws -> (lines: [TimedText], originals: [String?])
+    ) async throws -> (lines: [TimedText], originals: [String?]) {
+        try Task.checkCancellation()
+        do {
+            return try await refine(transcript)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            warn("warning: \(fileName): LLM failed; keeping the original transcript (\(error.localizedDescription)).")
+            return (transcript, [])
         }
     }
 

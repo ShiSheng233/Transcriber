@@ -365,7 +365,7 @@ $(TRANSCRIBER_CLI): FORCE
 
 ours: $(TRANSCRIBER_CLI)
 	$(foreach task,$(BASELINE_TASKS),$(TRANSCRIBER_CLI) transcribe --model $(PARITY_MODEL_$(task)) \
-		--output-directory $(OURS_DIR)/$(task) $(PARITY_FILES) 2>/dev/null &&) true
+		--overwrite --output-directory $(OURS_DIR)/$(task) $(PARITY_FILES) 2>/dev/null &&) true
 
 parity-report:
 	for task in $(BASELINE_TASKS); do \
