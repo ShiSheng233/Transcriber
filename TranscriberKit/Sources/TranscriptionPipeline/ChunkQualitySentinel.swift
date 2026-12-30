@@ -29,6 +29,27 @@ public enum ChunkQualitySentinel {
         case degenerateTiming(count: Int)
     }
 
+    public enum RetryOutcome: Sendable, Equatable {
+        case replaced
+        case keptOriginal
+        case failed
+    }
+
+    public struct RetrySummary: Sendable, Equatable {
+        public private(set) var attempted = 0
+        public private(set) var replaced = 0
+        public private(set) var failed = 0
+
+        mutating func record(_ outcome: RetryOutcome) {
+            attempted += 1
+            switch outcome {
+            case .replaced: replaced += 1
+            case .failed: failed += 1
+            case .keptOriginal: break
+            }
+        }
+    }
+
     public struct Assessment: Hashable, Sendable {
         public let collapseReasons: [CollapseReason]
         public let coverageRatio: Double
@@ -136,10 +157,14 @@ public enum ChunkQualitySentinel {
 
     public static func tighterVADSettings(from settings: VADSettings) -> VADSettings {
         var tighter = settings
-        tighter.minimumSilenceDuration = max(AudioTime(samples: settings.minimumSilenceDuration.samples / 2), minimumRetrySilence)
-        tighter.speechPadding = max(AudioTime(samples: settings.speechPadding.samples / 2), minimumRetryPadding)
+        // A custom model can already have shorter spans or no padding.
+        func reduced(_ value: AudioTime, floor: AudioTime) -> AudioTime {
+            min(value, max(AudioTime(samples: value.samples / 2), floor))
+        }
+        tighter.minimumSilenceDuration = reduced(settings.minimumSilenceDuration, floor: minimumRetrySilence)
+        tighter.speechPadding = reduced(settings.speechPadding, floor: minimumRetryPadding)
         tighter.maximumSpeechDuration = settings.maximumSpeechDuration.map {
-            max(AudioTime(samples: $0.samples / 2), minimumRetryMaximumSpeech)
+            reduced($0, floor: minimumRetryMaximumSpeech)
         } ?? defaultRetryMaximumSpeech
         tighter.splitsAtProbabilityDip = true
         return tighter

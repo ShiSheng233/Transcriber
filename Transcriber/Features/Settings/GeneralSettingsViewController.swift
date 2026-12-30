@@ -4,6 +4,7 @@ final class GeneralSettingsViewController: SettingsPaneViewController {
     private static let concurrencyLabelWidth: CGFloat = 24
 
     private let parallelFilesSwitch = NSSwitch()
+    private let retryCollapsedChunksSwitch = NSSwitch()
     private let enhanceAudioSwitch = NSSwitch()
     private lazy var concurrencySlider: NSSlider = {
         let range = AppSettings.concurrentChunkRange
@@ -35,6 +36,8 @@ final class GeneralSettingsViewController: SettingsPaneViewController {
 
         parallelFilesSwitch.target = self
         parallelFilesSwitch.action = #selector(parallelFilesChanged(_:))
+        retryCollapsedChunksSwitch.target = self
+        retryCollapsedChunksSwitch.action = #selector(retryCollapsedChunksChanged(_:))
         enhanceAudioSwitch.target = self
         enhanceAudioSwitch.action = #selector(enhanceAudioChanged(_:))
 
@@ -45,6 +48,11 @@ final class GeneralSettingsViewController: SettingsPaneViewController {
                     String(localized: "Transcribe two files at once"),
                     description: String(localized: "Files using the same Whisper model share the chunk limit. Requires at least two chunks and uses more memory."),
                     control: parallelFilesSwitch
+                ),
+                SettingsForm.row(
+                    String(localized: "Retry missing or poorly timed subtitles"),
+                    description: String(localized: "Whisper models with timestamps retry affected chunks once in shorter segments. The new subtitles are kept only if timing or coverage improves."),
+                    control: retryCollapsedChunksSwitch
                 ),
             ]),
             SettingsForm.section(String(localized: "Speech Detection"), rows: [
@@ -61,6 +69,7 @@ final class GeneralSettingsViewController: SettingsPaneViewController {
         let settings = viewModel.settings
         parallelFilesSwitch.isEnabled = settings.concurrentChunkCount > 1
         parallelFilesSwitch.state = settings.transcribesFilesInParallel && parallelFilesSwitch.isEnabled ? .on : .off
+        retryCollapsedChunksSwitch.state = settings.retryCollapsedChunks ? .on : .off
         enhanceAudioSwitch.state = settings.enhanceAudioForVAD ? .on : .off
         concurrencySlider.integerValue = settings.concurrentChunkCount
         concurrencyLabel.integerValue = settings.concurrentChunkCount
@@ -74,6 +83,10 @@ final class GeneralSettingsViewController: SettingsPaneViewController {
 
     @objc private func parallelFilesChanged(_ sender: NSSwitch) {
         viewModel.setTranscribesFilesInParallel(sender.state == .on)
+    }
+
+    @objc private func retryCollapsedChunksChanged(_ sender: NSSwitch) {
+        viewModel.setRetryCollapsedChunks(sender.state == .on)
     }
 
     @objc private func enhanceAudioChanged(_ sender: NSSwitch) {

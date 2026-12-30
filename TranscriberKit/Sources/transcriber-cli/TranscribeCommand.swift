@@ -152,6 +152,10 @@ struct TranscribeCommand: AsyncParsableCommand {
                     for jump in timestampJumps {
                         print("  timestamp jump of \(jump.offset.seconds) s at \(jump.position.seconds) s")
                     }
+                case .retriedChunk(let chunk, _, let outcome):
+                    if outcome == .failed { print("  warning: retry failed on chunk \(chunk.index + 1), kept original") }
+                case .chunkRetrySummary(let summary):
+                    print("  retried \(summary.attempted) chunk(s), used \(summary.replaced), failed \(summary.failed)")
                 case .plannedChunks(let count): print("\(fileName): \(count) chunk(s)")
                 case .transcribedChunk(let completed, let count, _, _): print("  chunk \(completed)/\(count)")
                 case .wordAlignmentFailed(let chunk): print("  warning: word alignment unavailable, using chunk \(chunk.index + 1) times")

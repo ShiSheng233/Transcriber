@@ -259,6 +259,10 @@ final class SettingsViewModel {
         store.update { $0.transcribesFilesInParallel = enabled }
     }
 
+    func setRetryCollapsedChunks(_ enabled: Bool) {
+        store.update { $0.retryCollapsedChunks = enabled }
+    }
+
     func setEnhanceAudioForVAD(_ isEnabled: Bool) {
         store.update { $0.enhanceAudioForVAD = isEnabled }
     }

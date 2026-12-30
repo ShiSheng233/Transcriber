@@ -51,6 +51,32 @@ final class SettingsViewModelEngineTests {
         #expect(restoredEngine().concurrentFileCount == 1)
     }
 
+    @Test func retryingCollapsedChunksIsOptInAndSurvivesRelaunch() {
+        let store = SettingsStore(userDefaults: defaults)
+        let keys = KeysInMemory()
+        let viewModel = settingsViewModel(store: store, keys: keys)
+        func restoredEngine() -> EngineSettings {
+            SettingsStore(userDefaults: defaults).settings.queueConfiguration(apiKeys: keys).engine
+        }
+        #expect(!viewModel.settings.retryCollapsedChunks)
+        #expect(!restoredEngine().retryCollapsedChunks)
+        viewModel.setRetryCollapsedChunks(true)
+        #expect(restoredEngine().retryCollapsedChunks)
+        viewModel.setRetryCollapsedChunks(false)
+        #expect(!restoredEngine().retryCollapsedChunks)
+    }
+
+    @Test(arguments: [
+        #"{"modelID":"custom","concurrentChunkCount":2}"#,
+        #"{"modelID":"custom","concurrentChunkCount":2,"retryCollapsedChunks":"invalid"}"#,
+    ])
+    func legacyOrInvalidRetrySettingsPreserveOtherChoices(saved: String) throws {
+        let settings = try JSONDecoder().decode(AppSettings.self, from: Data(saved.utf8))
+        #expect(!settings.retryCollapsedChunks)
+        #expect(settings.modelID == "custom")
+        #expect(settings.concurrentChunkCount == 2)
+    }
+
     @Test func audioEnhancementDefaultsOffAndSurvivesEncoding() throws {
         let decoder = JSONDecoder()
         for json in ["{}", #"{"enhanceAudioForVAD":"invalid"}"#] {

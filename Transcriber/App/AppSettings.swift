@@ -32,6 +32,7 @@ struct AppSettings: Codable, Equatable {
     var cohereVADEnabled: Bool
     var concurrentChunkCount: Int
     var transcribesFilesInParallel: Bool
+    var retryCollapsedChunks: Bool
     var enhanceAudioForVAD: Bool
     static let concurrentChunkRange = 1...EngineSettings.maximumConcurrentChunks
     /// Optional removal of likely-wrong subtitles; all off by default.
@@ -48,6 +49,7 @@ struct AppSettings: Codable, Equatable {
         cohereVADEnabled: false,
         concurrentChunkCount: EngineSettings.maximumConcurrentChunks,
         transcribesFilesInParallel: false,
+        retryCollapsedChunks: false,
         enhanceAudioForVAD: false,
         filter: .none,
         formats: [.srt, .vtt, .lrc],
@@ -71,7 +73,8 @@ struct AppSettings: Codable, Equatable {
             engine: EngineSettings(
                 modelsDirectory: modelsDirectory,
                 concurrentChunkCount: concurrentChunkCount,
-                concurrentFileCount: transcribesFilesInParallel && concurrentChunkCount > 1 ? EngineSettings.maximumConcurrentFiles : 1
+                concurrentFileCount: transcribesFilesInParallel && concurrentChunkCount > 1 ? EngineSettings.maximumConcurrentFiles : 1,
+                retryCollapsedChunks: retryCollapsedChunks
             ),
             filter: filter,
             enhanceAudioForVAD: enhanceAudioForVAD,
@@ -98,6 +101,7 @@ extension AppSettings {
         let count = (try? container.decode(Int.self, forKey: .concurrentChunkCount)) ?? defaults.concurrentChunkCount
         concurrentChunkCount = min(max(count, Self.concurrentChunkRange.lowerBound), Self.concurrentChunkRange.upperBound)
         transcribesFilesInParallel = (try? container.decode(Bool.self, forKey: .transcribesFilesInParallel)) ?? defaults.transcribesFilesInParallel
+        retryCollapsedChunks = (try? container.decode(Bool.self, forKey: .retryCollapsedChunks)) ?? defaults.retryCollapsedChunks
         enhanceAudioForVAD = (try? container.decode(Bool.self, forKey: .enhanceAudioForVAD)) ?? defaults.enhanceAudioForVAD
         filter = (try? container.decode(SubtitleFilterSettings.self, forKey: .filter)) ?? defaults.filter
         if let saved = try? container.decode([String].self, forKey: .formats) {

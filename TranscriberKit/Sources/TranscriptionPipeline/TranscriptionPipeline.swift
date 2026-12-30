@@ -3,6 +3,7 @@ import Foundation
 import MediaDecoding
 import SpeechDetection
 import SubtitlePostProcessing
+import Synchronization
 import TranscriberCore
 import WhisperDecoding
 
@@ -98,6 +99,9 @@ public struct TranscriptionPipeline: Sendable {
         /// The outer VAD pass: its speech spans, each padded by `padding`.
         case detectedSpeech(spans: [SpeechSpan], padding: AudioTime)
         case plannedChunks(count: Int)
+        case retriedChunk(chunk: AudioChunk, reasons: [ChunkQualitySentinel.CollapseReason],
+                          outcome: ChunkQualitySentinel.RetryOutcome)
+        case chunkRetrySummary(ChunkQualitySentinel.RetrySummary)
         /// `completed` chunks of `count` are done; `chunk` is the one that just
         /// finished, with its subtitles before merging and cleanup (a preview).
         case transcribedChunk(completed: Int, count: Int, chunk: AudioChunk, segments: [TimedText])
@@ -105,7 +109,7 @@ public struct TranscriptionPipeline: Sendable {
         case postProcessed(segmentCount: Int)
     }
 
-    private enum Recognizer: Sendable {
+    enum Recognizer: Sendable {
         case chunks(ChunkTranscriber)
         case groups(GroupTranscriber)
     }
@@ -118,10 +122,8 @@ public struct TranscriptionPipeline: Sendable {
     private let chunkSlots: PipelineSlots
 
     public init(vadModel: WhisperVADModel, segmentGenerator: SegmentGenerator, settings: Settings = .chickenRice) {
-        self.settings = settings
-        self.chunkSlots = PipelineSlots(count: settings.concurrentChunkCount)
         let detector = VoiceActivityDetector(model: vadModel, settings: settings.vad)
-        self.detectSpeech = detector.speechSpans(in:)
+        let recognizer: Recognizer
         let spectrogram = LogMelSpectrogram(melBandCount: segmentGenerator.backend.melBandCount, framing: .wholeSignal)
         switch settings.segmentation.mode {
         case .chunks:
@@ -130,7 +132,7 @@ public struct TranscriptionPipeline: Sendable {
                 segmentGenerator: segmentGenerator,
                 spectrogram: spectrogram,
                 samplingSeed: settings.samplingSeed,
-                alignmentSentinel: settings.alignmentSentinel
+                alignmentSentinel: segmentGenerator.decoder.windowDecoder.settings.usesTimestamps ? settings.alignmentSentinel : nil
             ))
         case .vadGroups:
             recognizer = .groups(GroupTranscriber(
@@ -140,6 +142,14 @@ public struct TranscriptionPipeline: Sendable {
                 samplingSeed: settings.samplingSeed
             ))
         }
+        self.init(detectSpeech: detector.speechSpans(in:), settings: settings, recognizer: recognizer)
+    }
+
+    init(detectSpeech: DetectSpeech?, settings: Settings, recognizer: Recognizer) {
+        self.settings = settings
+        self.chunkSlots = PipelineSlots(count: settings.concurrentChunkCount)
+        self.detectSpeech = detectSpeech
+        self.recognizer = recognizer
     }
 
     package init(
@@ -156,15 +166,13 @@ public struct TranscriptionPipeline: Sendable {
         settings: Settings,
         recognizeGroup: @escaping @Sendable ([Float], Bool, String) async throws -> GroupTranscript?
     ) {
-        self.settings = settings
-        self.chunkSlots = PipelineSlots(count: settings.concurrentChunkCount)
-        self.detectSpeech = detectSpeech
-        recognizer = .groups(GroupTranscriber(recognize: { signal, _, dropsRepetitionLoops, context in
+        let groupTranscriber = GroupTranscriber(recognize: { signal, _, dropsRepetitionLoops, context in
             guard let transcript = try await recognizeGroup(signal, dropsRepetitionLoops, context), !transcript.text.isEmpty else {
                 return nil
             }
             return transcript
-        }, settings: settings.segmentation))
+        }, settings: settings.segmentation)
+        self.init(detectSpeech: detectSpeech, settings: settings, recognizer: .groups(groupTranscriber))
     }
 
     public func transcribe(
@@ -308,9 +316,18 @@ public struct TranscriptionPipeline: Sendable {
         }
         progress(.plannedChunks(count: chunks.count))
 
-        return try await transcribeConcurrently(chunks, progress: progress) { chunk in
-            try chunkTranscriber.transcribe(chunk, of: samples, vadSamples: vadSamples, dropsRepetitionLoops: dropsRepetitionLoops)
+        let summary = Mutex(ChunkQualitySentinel.RetrySummary())
+        let segments = try await transcribeConcurrently(chunks, progress: progress) { chunk in
+            try chunkTranscriber.transcribe(
+                chunk, of: samples, vadSamples: vadSamples, dropsRepetitionLoops: dropsRepetitionLoops,
+                outerSpeech: speech
+            ) { reasons, outcome in
+                summary.withLock { $0.record(outcome) }
+                progress(.retriedChunk(chunk: chunk, reasons: reasons, outcome: outcome))
+            }
         }
+        if chunkTranscriber.retriesEnabled { progress(.chunkRetrySummary(summary.withLock { $0 })) }
+        return segments
     }
 
     /// Keeps up to `concurrentChunkCount` chunks in flight and returns their

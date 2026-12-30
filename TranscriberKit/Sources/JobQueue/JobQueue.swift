@@ -1446,6 +1446,24 @@ public actor JobQueue {
             update(jobID) { $0.speechSpans = spans.compactMap { $0.trimmed(by: padding) } }
         case .wordAlignmentFailed(let chunk):
             log(.info, jobID, "Word alignment unavailable at \(ActivityFormatting.clock(chunk.startSeconds)), using chunk times")
+        case .retriedChunk(let chunk, let reasons, let outcome):
+            let issues = reasons.map { reason -> String in
+                switch reason {
+                case .missingText: "missing text"
+                case .lowCoverage: "low speech coverage"
+                case .excessiveCharacterRate: "high reading speed"
+                case .degenerateTiming: "invalid timing"
+                }
+            }.joined(separator: ", ")
+            let action = switch outcome {
+            case .replaced: "used retry"
+            case .keptOriginal: "kept original"
+            case .failed: "retry failed, kept original"
+            }
+            log(outcome == .failed ? .warning : .detail, jobID,
+                "Chunk \(chunk.index + 1) at \(ActivityFormatting.clock(chunk.startSeconds)) (\(issues)): \(action)")
+        case .chunkRetrySummary(let summary):
+            log(.info, jobID, "Retried \(summary.attempted) chunk(s), used \(summary.replaced), failed \(summary.failed)")
         case .plannedChunks(let count):
             update(jobID) { $0.status = .transcribing(completedChunks: 0, totalChunks: count) }
             log(.info, jobID, "Transcribing \(count) chunk(s)…")

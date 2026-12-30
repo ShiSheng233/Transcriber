@@ -11,12 +11,13 @@ struct ChunkTranscriber: Sendable {
     typealias PassResult = (segments: [TimedText], speechSpans: [SpeechSpan])
     typealias TranscribePass = @Sendable (
         _ chunk: AudioChunk, _ samples: [Float], _ vadSamples: [Float], _ dropsRepetitionLoops: Bool, _ vadSettings: VADSettings,
-        _ decodesSpansSeparately: Bool
+        _ decodesSpansSeparately: Bool, _ knownSpans: [SpeechSpan]?
     ) throws -> PassResult
 
     private let transcribePass: TranscribePass
     private let vadSettings: VADSettings
     private let alignmentSentinel: ChunkQualitySentinel.Settings?
+    var retriesEnabled: Bool { alignmentSentinel != nil }
 
     init(
         transcribePass: @escaping TranscribePass, vadSettings: VADSettings,
@@ -32,8 +33,8 @@ struct ChunkTranscriber: Sendable {
         spectrogram: LogMelSpectrogram, samplingSeed: UInt64,
         alignmentSentinel: ChunkQualitySentinel.Settings? = nil
     ) {
-        self.init(transcribePass: { chunk, samples, vadSamples, dropsRepetitionLoops, settings, decodesSpansSeparately in
-            let spans = try voiceActivityDetector.speechSpans(in: vadSamples, settings: settings)
+        self.init(transcribePass: { chunk, samples, vadSamples, dropsRepetitionLoops, settings, decodesSpansSeparately, knownSpans in
+            let spans = try knownSpans ?? voiceActivityDetector.speechSpans(in: vadSamples, settings: settings)
             guard !spans.isEmpty else { return ([], []) }
 
             // Rejoining adjacent spans would undo cuts made at probability dips.
@@ -87,29 +88,64 @@ struct ChunkTranscriber: Sendable {
     /// - Parameter dropsRepetitionLoops: leave out text still repetitive
     ///   after every temperature (`SubtitleFilterSettings`).
     func transcribe(
-        _ chunk: AudioChunk, of samples: [Float], vadSamples: [Float]? = nil, dropsRepetitionLoops: Bool
+        _ chunk: AudioChunk, of samples: [Float], vadSamples: [Float]? = nil, dropsRepetitionLoops: Bool,
+        outerSpeech: [SpeechSpan]? = nil,
+        reportRetry: ([ChunkQualitySentinel.CollapseReason], ChunkQualitySentinel.RetryOutcome) -> Void = { _, _ in }
     ) throws -> [TimedText] {
+        try Task.checkCancellation()
         let range = chunk.sampleRange(inAudioOfLength: samples.count)
-        let chunkSamples = Array(samples[range])
-        guard !chunkSamples.isEmpty else {
-            return []
-        }
+        guard !range.isEmpty else { return [] }
 
-        let chunkVADSamples = vadSamples.map { Array($0[range]) } ?? chunkSamples
-        let original = try transcribePass(chunk, chunkSamples, chunkVADSamples, dropsRepetitionLoops, vadSettings, false)
-        guard let alignmentSentinel, ChunkQualitySentinel.assess(
-            segments: original.segments, speechSpans: original.speechSpans, settings: alignmentSentinel
-        ).isCollapsed else {
-            return original.segments
+        // For a whole-input chunk both VAD calls see exactly the same signal
+        // and settings. A slice has its own mel normalization and padding.
+        let whole = range == samples.indices
+        let chunkSamples = whole ? samples : Array(samples[range])
+        let chunkVADSamples = vadSamples.map { whole ? $0 : Array($0[range]) } ?? chunkSamples
+        let original = try transcribePass(
+            chunk, chunkSamples, chunkVADSamples, dropsRepetitionLoops, vadSettings, false, whole ? outerSpeech : nil
+        )
+        guard let alignmentSentinel else { return original.segments }
+        // A slice can lose speech detected on the full signal. With no
+        // inner spans, evaluating against zero seconds would suppress the
+        // very retry that could recover a missing line. In that case only,
+        // use the outer evidence clipped to the actual PCM boundaries.
+        var evidence = original.speechSpans
+        var recoverySpans: [SpeechSpan]?
+        if !whole, evidence.isEmpty, original.segments.isEmpty, let outerSpeech {
+            let start = AudioTime(samples: range.lowerBound)
+            let end = AudioTime(samples: range.upperBound)
+            evidence = outerSpeech.compactMap { span in
+                let lower = max(span.start, start)
+                let upper = min(span.end, end)
+                return lower < upper ? SpeechSpan(start: lower, end: upper) : nil
+            }
+            recoverySpans = evidence.map { SpeechSpan(start: $0.start - start, end: $0.end - start) }
         }
+        let assessment = ChunkQualitySentinel.assess(
+            segments: original.segments, speechSpans: evidence, settings: alignmentSentinel
+        )
+        guard assessment.isCollapsed else { return original.segments }
 
         try Task.checkCancellation()
         let tighter = ChunkQualitySentinel.tighterVADSettings(from: vadSettings)
-        let retry = try transcribePass(chunk, chunkSamples, chunkVADSamples, dropsRepetitionLoops, tighter, true)
-        return ChunkQualitySentinel.chooseBetter(
-            original: original.segments, originalSpeechSpans: original.speechSpans,
+        let retry: PassResult
+        do {
+            // Retrying an empty detection with the same threshold can yield
+            // silence again. Decode each known span separately in that case.
+            retry = try transcribePass(chunk, chunkSamples, chunkVADSamples, dropsRepetitionLoops, tighter, true, recoverySpans)
+        } catch {
+            if Task.isCancelled || error is CancellationError { throw CancellationError() }
+            // An optional recovery pass must not discard the first pass.
+            reportRetry(assessment.collapseReasons, .failed)
+            return original.segments
+        }
+        try Task.checkCancellation()
+        let chosen = ChunkQualitySentinel.chooseBetter(
+            original: original.segments, originalSpeechSpans: evidence,
             retry: retry.segments, retrySpeechSpans: retry.speechSpans, settings: alignmentSentinel
         )
+        reportRetry(assessment.collapseReasons, chosen == original.segments ? .keptOriginal : .replaced)
+        return chosen
     }
 
     /// infer.py `_transcribe_smart_chunks`: `chunk_offset_ms + int(round(t * 1000))`,
