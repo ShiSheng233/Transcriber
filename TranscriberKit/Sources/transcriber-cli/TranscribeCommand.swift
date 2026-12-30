@@ -222,7 +222,8 @@ struct TranscribeCommand: AsyncParsableCommand {
             backend: whisperBackend,
             decoder: FallbackDecoder(windowDecoder: WindowDecoder(tokenizer: tokenizer, settings: decoding))
         )
-        var settings = TranscriptionPipeline.Settings(model: recognitionModel, concurrentChunkCount: concurrency)
+        let chunkCount = backend == "mlx" ? min(concurrency, WhisperMLXBackend.slotCount) : concurrency
+        var settings = TranscriptionPipeline.Settings(model: recognitionModel, concurrentChunkCount: chunkCount)
         if retryCollapsedChunks { settings.alignmentSentinel = .default }
         return TranscriptionPipeline(vadModel: vadModel, segmentGenerator: segmentGenerator, settings: settings)
     }

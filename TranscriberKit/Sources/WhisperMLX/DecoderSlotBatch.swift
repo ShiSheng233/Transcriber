@@ -1,3 +1,4 @@
+import Foundation
 import MLX
 import MLXNN
 
@@ -31,7 +32,7 @@ final class DecoderSlotBatch {
     private var selfValues: [MLXArray]
     private var crossKeys: [MLXArray]
     private var crossValues: [MLXArray]
-    private let compiledStep: ([MLXArray]) -> [MLXArray]
+    private let decodeStep: ([MLXArray]) -> [MLXArray]
 
     init(decoder: TextDecoder, slotCount: Int, contextLength: Int, audioContextLength: Int, stateSize: Int, dtype: DType) {
         self.decoder = decoder
@@ -45,7 +46,7 @@ final class DecoderSlotBatch {
         crossKeys = (0..<layerCount).map { _ in empty(audioContextLength) }
         crossValues = (0..<layerCount).map { _ in empty(audioContextLength) }
         eval(selfKeys, selfValues, crossKeys, crossValues)
-        compiledStep = Self.makeStep(decoder: decoder, slotCount: slotCount, contextLength: contextLength)
+        decodeStep = Self.makeStep(decoder: decoder, slotCount: slotCount, contextLength: contextLength)
     }
 
     /// Stores a newly encoded window's cross-attention keys/values in `slot`.
@@ -54,7 +55,7 @@ final class DecoderSlotBatch {
             guard let crossAttention = block.crossAttention else {
                 continue
             }
-            crossKeys[layer][slot] = crossAttention.key(audioFeatures)[0]
+            crossKeys[layer][slot] = crossAttention.decoderKeys(audioFeatures)[0]
             crossValues[layer][slot] = crossAttention.value(audioFeatures)[0]
         }
         nextPositions[slot] = 0
@@ -72,17 +73,23 @@ final class DecoderSlotBatch {
             nextPositions[request.slot] = request.position + 1
         }
 
-        let outputs = compiledStep([MLXArray(tokens), MLXArray(positions)] + selfKeys + selfValues + crossKeys + crossValues)
+        let outputs = decodeStep([MLXArray(tokens), MLXArray(positions)] + selfKeys + selfValues + crossKeys + crossValues)
         let logits = outputs[0]
         selfKeys = Array(outputs[1...layerCount])
         selfValues = Array(outputs[(layerCount + 1)...(2 * layerCount)])
         eval(logits, selfKeys, selfValues)
 
         let vocabularySize = logits.dim(1)
-        let flat = logits.asArray(Float.self)
-        return requests.map { request in
-            let row = request.slot * vocabularySize
-            return Array(flat[row..<(row + vocabularySize)])
+        // The model returns Float32. Borrow its contiguous storage only until
+        // each requested row has its own Swift array, including sparse batches.
+        return withExtendedLifetime(logits) {
+            logits.asData(access: .noCopyIfContiguous).data.withUnsafeBytes { bytes in
+                let flat = bytes.bindMemory(to: Float.self)
+                return requests.map { request in
+                    let row = request.slot * vocabularySize
+                    return Array(flat[row..<(row + vocabularySize)])
+                }
+            }
         }
     }
 
@@ -114,13 +121,13 @@ final class DecoderSlotBatch {
             for (layer, block) in decoder.blocks.enumerated() {
                 let attention = block.attention
                 let normalized = block.attentionNorm(x)
-                selfKeys[layer][slots, positions] = attention.key(normalized)[0..., 0]
+                selfKeys[layer][slots, positions] = attention.decoderKeys(normalized)[0..., 0]
                 selfValues[layer][slots, positions] = attention.value(normalized)[0..., 0]
-                x = x + attention.attend(attention.query(normalized), keys: selfKeys[layer], values: selfValues[layer], mask: mask, fused: false)
+                x = x + attention.decode(attention.query(normalized), scaledKeys: selfKeys[layer], values: selfValues[layer], mask: mask)
 
                 if let crossAttention = block.crossAttention, let crossNorm = block.crossAttentionNorm {
                     let crossNormalized = crossNorm(x)
-                    x = x + crossAttention.attend(crossAttention.query(crossNormalized), keys: crossKeys[layer], values: crossValues[layer], mask: nil, fused: false)
+                    x = x + crossAttention.decode(crossAttention.query(crossNormalized), scaledKeys: crossKeys[layer], values: crossValues[layer])
                 }
                 x = block.feedForward(x)
             }

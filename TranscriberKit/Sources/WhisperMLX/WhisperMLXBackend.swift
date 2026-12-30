@@ -6,9 +6,13 @@ import WhisperDecoding
 
 public enum WhisperMLXError: LocalizedError, Equatable {
     case missingWeights(URL)
+    case invalidDimensions(URL)
+    case contextExceeded(limit: Int)
 
     public var errorDescription: String? {
         switch self {
+        case .contextExceeded(let limit): "The decoder context is limited to \(limit) tokens."
+        case .invalidDimensions(let url): "Invalid Whisper model dimensions in \(url.path)."
         case .missingWeights(let url): "The model has no MLX weights in \(url.path)."
         }
     }
@@ -75,7 +79,12 @@ public final class WhisperMLXBackend: WhisperBackend, @unchecked Sendable {
     }
 
     public func makeSession(window: LogMelFeatures) throws -> any WhisperDecoderSession {
+        try Task.checkCancellation()
         let slot = borrowSlot()
+        if Task.isCancelled {
+            returnSlot(slot)
+            throw CancellationError()
+        }
         coordinator.run {
             // LogMelFeatures is band major; the encoder takes [batch, frames, bands].
             let mel = MLXArray(window.values, [1, window.melBandCount, window.frameCount])
@@ -85,7 +94,7 @@ public final class WhisperMLXBackend: WhisperBackend, @unchecked Sendable {
             batch.load(audioFeatures: audioFeatures, into: slot)
         }
         coordinator.sessionStarted()
-        return WhisperMLXSession(slot: slot, coordinator: coordinator) { [weak self] in
+        return WhisperMLXSession(slot: slot, contextLength: configuration.textContextLength, coordinator: coordinator) { [weak self] in
             self?.returnSlot(slot)
         }
     }
@@ -110,11 +119,13 @@ public final class WhisperMLXBackend: WhisperBackend, @unchecked Sendable {
 /// One encoded window decoding in a batch slot.
 final class WhisperMLXSession: WhisperDecoderSession {
     private let slot: Int
+    private let contextLength: Int
     private let coordinator: BatchingCoordinator
     private let onEnd: () -> Void
 
-    init(slot: Int, coordinator: BatchingCoordinator, onEnd: @escaping () -> Void) {
+    init(slot: Int, contextLength: Int, coordinator: BatchingCoordinator, onEnd: @escaping () -> Void) {
         self.slot = slot
+        self.contextLength = contextLength
         self.coordinator = coordinator
         self.onEnd = onEnd
     }
@@ -127,8 +138,12 @@ final class WhisperMLXSession: WhisperDecoderSession {
     /// Feeds the tokens one at a time; with a key/value cache this gives the
     /// same result as feeding them together, and every step can be batched.
     func logits(appending tokens: [Int], afterPrefixOf prefixLength: Int) throws -> [Float] {
+        guard prefixLength >= 0, prefixLength <= contextLength, tokens.count <= contextLength - prefixLength else {
+            throw WhisperMLXError.contextExceeded(limit: contextLength)
+        }
         var logits: [Float] = []
         for (offset, token) in tokens.enumerated() {
+            try Task.checkCancellation()
             logits = coordinator.logits(for: .init(slot: slot, token: token, position: prefixLength + offset))
         }
         return logits

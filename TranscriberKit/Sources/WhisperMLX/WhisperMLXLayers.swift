@@ -12,44 +12,47 @@ final class MultiHeadAttention: Module {
     @ModuleInfo var value: Linear
     @ModuleInfo var out: Linear
     let headCount: Int
+    private let decoderScale: Float
 
     init(stateSize: Int, headCount: Int) {
         self.headCount = headCount
+        decoderScale = pow(Float(stateSize / headCount), -0.25)
         _query.wrappedValue = Linear(stateSize, stateSize)
         _key.wrappedValue = Linear(stateSize, stateSize, bias: false)
         _value.wrappedValue = Linear(stateSize, stateSize)
         _out.wrappedValue = Linear(stateSize, stateSize)
     }
 
-    /// Attention of `queries` over `keys`/`values` (already projected).
-    ///
-    /// `fused` uses MLX's scaled-dot-product-attention kernel; otherwise it is
-    /// whisper.py's `qkv_attention` with a precise softmax. Measured against
-    /// the original: the encoder may use the fused kernel (it avoids building
-    /// 1500x1500 score matrices and made translation ~30% faster with no change
-    /// in output), but in the decoder it changed ChickenRice's results (CER
-    /// 9.6% -> 15.4%), so the decoder keeps the precise softmax.
-    func attend(_ queries: MLXArray, keys: MLXArray, values: MLXArray, mask: MLXArray?, fused: Bool) -> MLXArray {
-        let (batchSize, queryLength, stateSize) = (queries.dim(0), queries.dim(1), queries.dim(2))
-        let headSize = stateSize / headCount
-        let attended: MLXArray
-        if fused {
-            let q = queries.reshaped(batchSize, queryLength, headCount, headSize).transposed(0, 2, 1, 3)
-            let k = keys.reshaped(batchSize, keys.dim(1), headCount, headSize).transposed(0, 2, 1, 3)
-            let v = values.reshaped(batchSize, values.dim(1), headCount, headSize).transposed(0, 2, 1, 3)
-            attended = MLXFast.scaledDotProductAttention(queries: q, keys: k, values: v, scale: 1 / sqrt(Float(headSize)), mask: mask)
-        } else {
-            let scale = pow(Float(headSize), -0.25)
-            let q = queries.reshaped(batchSize, queryLength, headCount, headSize).transposed(0, 2, 1, 3) * scale
-            let k = keys.reshaped(batchSize, keys.dim(1), headCount, headSize).transposed(0, 2, 3, 1) * scale
-            let v = values.reshaped(batchSize, values.dim(1), headCount, headSize).transposed(0, 2, 1, 3)
-            var scores = matmul(q, k)
-            if let mask {
-                scores = scores + mask
-            }
-            attended = matmul(softmax(scores, axis: -1, precise: true), v)
+    /// Encoder attention may use the fused kernel. Using it for the decoder
+    /// changed ChickenRice CER from 9.6% to 15.4%, so keep precise softmax there.
+    func encode(_ input: MLXArray) -> MLXArray {
+        let (batch, length, state) = (input.dim(0), input.dim(1), input.dim(2))
+        let headSize = state / headCount
+        func heads(_ projection: Linear) -> MLXArray {
+            projection(input).reshaped(batch, length, headCount, headSize).transposed(0, 2, 1, 3)
         }
-        return out(attended.transposed(0, 2, 1, 3).reshaped(batchSize, queryLength, stateSize))
+        let attended = MLXFast.scaledDotProductAttention(
+            queries: heads(query), keys: heads(key), values: heads(value), scale: 1 / sqrt(Float(headSize)), mask: nil
+        )
+        return out(attended.transposed(0, 2, 1, 3).reshaped(batch, length, state))
+    }
+
+    /// Preserve mlx-whisper's separate Q and K scaling and rounding. Only
+    /// scale K on insertion into the decoder cache, never on each reuse.
+    func decoderKeys(_ input: MLXArray) -> MLXArray {
+        key(input) * decoderScale
+    }
+
+    func decode(_ queries: MLXArray, scaledKeys: MLXArray, values: MLXArray, mask: MLXArray? = nil) -> MLXArray {
+        let (batch, length, state) = (queries.dim(0), queries.dim(1), queries.dim(2))
+        let headSize = state / headCount
+        let q = queries.reshaped(batch, length, headCount, headSize).transposed(0, 2, 1, 3) * decoderScale
+        let k = scaledKeys.reshaped(batch, scaledKeys.dim(1), headCount, headSize).transposed(0, 2, 3, 1)
+        let v = values.reshaped(batch, values.dim(1), headCount, headSize).transposed(0, 2, 1, 3)
+        var scores = matmul(q, k)
+        if let mask { scores = scores + mask }
+        let attended = matmul(softmax(scores, axis: -1, precise: true), v)
+        return out(attended.transposed(0, 2, 1, 3).reshaped(batch, length, state))
     }
 }
 
@@ -105,7 +108,7 @@ final class AudioEncoder: Module {
         for block in blocks {
             let normalized = block.attentionNorm(x)
             let attention = block.attention
-            x = x + attention.attend(attention.query(normalized), keys: attention.key(normalized), values: attention.value(normalized), mask: nil, fused: true)
+            x = x + attention.encode(normalized)
             x = block.feedForward(x)
         }
         return finalNorm(x)
