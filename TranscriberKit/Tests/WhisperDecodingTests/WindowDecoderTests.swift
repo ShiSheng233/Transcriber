@@ -10,6 +10,7 @@ final class ScriptedSession: WhisperDecoderSession {
     private var script: [Int]
     private let noSpeechToken: Int
     private let noSpeechLogit: Float
+    var cancelOnCall: Int?
     private(set) var calls: [(tokens: [Int], prefixLength: Int)] = []
 
     init(vocabularySize: Int, script: [Int], noSpeechToken: Int, noSpeechLogit: Float = 0) {
@@ -21,6 +22,7 @@ final class ScriptedSession: WhisperDecoderSession {
 
     func logits(appending tokens: [Int], afterPrefixOf prefixLength: Int) throws -> [Float] {
         calls.append((tokens, prefixLength))
+        if calls.count == cancelOnCall { withUnsafeCurrentTask { $0?.cancel() } }
         var logits = [Float](repeating: 0, count: vocabularySize)
         if prefixLength == 0 {
             logits[noSpeechToken] = noSpeechLogit
@@ -104,6 +106,38 @@ struct WindowDecoderTests {
         var generator = SystemRandomNumberGenerator()
         let result = try decoder().decode(session, temperature: 0, generator: &generator)
         #expect(result.noSpeechProbability > 0.99)
+    }
+
+    @Test func allTemperaturesReuseTheSamePreparedPrompt() throws {
+        var settings = ChickenRiceDefaults.decoding(task: .transcribe)
+        settings.temperatures = [0, 0.2, 0.4]
+        settings.logProbabilityThreshold = 1
+        settings.maximumGeneratedTokenCount = 2
+        settings.bestOf = 1
+        let session = ScriptedSession(vocabularySize: tokenizer.vocabularySize,
+                                      script: [specials.timestampBegin, 1000, 1000, 1000], noSpeechToken: specials.noSpeech)
+        var generator = SystemRandomNumberGenerator()
+        let fallback = FallbackDecoder(windowDecoder: WindowDecoder(tokenizer: tokenizer, settings: settings))
+        let result = try fallback.decode(session, generator: &generator)
+        #expect(result.decoding.temperature == 0.4)
+        #expect(session.calls.map(\.prefixLength) == [0, 1, 3, 3, 3])
+    }
+
+    @Test func stopsDuringAnUnfinishedWindow() async throws {
+        let decoder = decoder()
+        let sessionSize = tokenizer.vocabularySize
+        let tokens = specials
+        let count = try await Task {
+            let session = ScriptedSession(vocabularySize: sessionSize, script: [tokens.timestampBegin, 1000, 1001, 1002], noSpeechToken: tokens.noSpeech)
+            session.cancelOnCall = 3
+            var generator = SystemRandomNumberGenerator()
+            do {
+                _ = try decoder.decode(session, temperature: 0, generator: &generator)
+                Issue.record("Decoding continued after cancellation")
+            } catch is CancellationError {}
+            return session.calls.count
+        }.value
+        #expect(count == 3)
     }
 
     @Test func compressionRatioMatchesPythonZlib() {

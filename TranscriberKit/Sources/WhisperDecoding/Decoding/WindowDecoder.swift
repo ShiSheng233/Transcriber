@@ -44,6 +44,20 @@ public struct WindowDecoder: Sendable {
         temperature: Float,
         generator: inout some RandomNumberGenerator
     ) throws -> WindowDecodingResult {
+        let prompt = try preparePrompt(session)
+        return try decode(session, prompt: prompt, temperature: temperature, generator: &generator)
+    }
+
+    /// All hypotheses and temperatures for this window share the same KV
+    /// prefix. Only sampling and the suffix depend on the temperature.
+    struct Prompt {
+        let length: Int
+        let firstLogits: [Float]
+        let noSpeechProbability: Float
+    }
+
+    func preparePrompt(_ session: any WhisperDecoderSession) throws -> Prompt {
+        try Task.checkCancellation()
         let specialTokens = tokenizer.specialTokens
         guard let language = specialTokens.language(settings.languageCode) else {
             throw WindowDecoderError.unknownLanguage(settings.languageCode)
@@ -53,8 +67,17 @@ public struct WindowDecoder: Sendable {
         let startLogits = try session.logits(appending: [specialTokens.startOfTranscript], afterPrefixOf: 0)
         let noSpeechProbability = Self.probability(of: specialTokens.noSpeech, in: startLogits)
         let promptTail = settings.usesTimestamps ? [language, task] : [language, task, specialTokens.noTimestamps]
+        try Task.checkCancellation()
         let firstStepLogits = try session.logits(appending: promptTail, afterPrefixOf: 1)
-        let promptLength = 1 + promptTail.count
+        return Prompt(length: 1 + promptTail.count, firstLogits: firstStepLogits, noSpeechProbability: noSpeechProbability)
+    }
+
+    func decode(
+        _ session: any WhisperDecoderSession, prompt: Prompt,
+        temperature: Float, generator: inout some RandomNumberGenerator
+    ) throws -> WindowDecodingResult {
+        let firstStepLogits = prompt.firstLogits
+        let promptLength = prompt.length
 
         let sampler: any TokenSampler = temperature > 0 ? TemperatureSampler(temperature: temperature) : GreedySampler()
         let hypothesisCount = temperature > 0 ? settings.bestOf : 1
@@ -69,7 +92,7 @@ public struct WindowDecoder: Sendable {
         return WindowDecodingResult(
             tokens: best.tokens,
             sumLogProbability: best.sumLogProbability,
-            noSpeechProbability: noSpeechProbability,
+            noSpeechProbability: prompt.noSpeechProbability,
             temperature: temperature
         )
     }
@@ -85,6 +108,7 @@ public struct WindowDecoder: Sendable {
         var sumLogProbability: Float = 0
         var logits = firstStepLogits
         for stepIndex in 0..<settings.maximumGeneratedTokenCount {
+            try Task.checkCancellation()
             let logProbabilities = pipeline.logProbabilities(from: logits, step: DecodingStep(index: stepIndex, generatedTokens: tokens))
             let token = sampler.sample(from: logProbabilities, using: &generator)
             sumLogProbability += logProbabilities[token]

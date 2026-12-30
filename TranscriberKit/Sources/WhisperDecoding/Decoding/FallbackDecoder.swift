@@ -23,8 +23,10 @@ public struct FallbackDecoder: Sendable {
         var allResults: [Result] = []
         var nonRepetitiveResults: [Result] = []
 
+        let prompt = try windowDecoder.preparePrompt(session)
         for temperature in settings.temperatures {
-            let decoding = try windowDecoder.decode(session, temperature: temperature, generator: &generator)
+            try Task.checkCancellation()
+            let decoding = try windowDecoder.decode(session, prompt: prompt, temperature: temperature, generator: &generator)
             let text = windowDecoder.tokenizer.decode(decoding.tokens).pythonStripped
             let result = Result(decoding: decoding, compressionRatio: CompressionRatio.of(text))
             allResults.append(result)
