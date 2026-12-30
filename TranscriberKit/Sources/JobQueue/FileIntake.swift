@@ -39,76 +39,137 @@ public struct FileIntake: Equatable, Sendable {
     }
 
     public init(_ urls: [URL]) {
+        // A cancelled scan never hands the caller a partially classified batch.
+        self = (try? Self(scanning: urls, enumerate: Self.entries)) ?? Self()
+    }
+
+    private init() {}
+
+    init(scanning urls: [URL], enumerate: (URL) -> FileManager.DirectoryEnumerator?) throws {
+        var indexes: [String: DirectoryIndex] = [:]
+        func index(for folder: URL) throws -> DirectoryIndex {
+            let key = folder.standardizedFileURL.path
+            if let index = indexes[key] { return index }
+            let index = try DirectoryIndex(enumerate(folder))
+            indexes[key] = index
+            return index
+        }
+
         var media: [URL] = []
         var subtitles: [URL] = []
+        var searched = Set<String>()
         var seen = Set<URL>()
         for url in urls {
-            let (foundMedia, foundSubtitles) = Self.files(in: url)
-            media += foundMedia.filter { seen.insert($0.standardizedFileURL).inserted }
-            subtitles += foundSubtitles.filter { seen.insert($0.standardizedFileURL).inserted }
-        }
-        var claimedSubtitles: Set<URL> = []
-        for mediaURL in media {
-            if let subtitleURL = Self.sibling(of: mediaURL, withExtensions: SubtitleParser.fileExtensions) {
-                mediaWithSubtitles.append(MediaWithSubtitles(mediaURL: mediaURL, subtitleURL: subtitleURL))
-                claimedSubtitles.insert(subtitleURL.standardizedFileURL)
+            try Task.checkCancellation()
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { continue }
+
+            var files: [URL] = []
+            if isDirectory.boolValue {
+                var folders = [url]
+                while let folder = folders.popLast() {
+                    try Task.checkCancellation()
+                    guard searched.insert(folder.standardizedFileURL.path).inserted else { continue }
+                    let listing = try index(for: folder)
+                    folders += listing.subfolders
+                    for file in listing.visibleFiles {
+                        try Task.checkCancellation()
+                        if !listing.isEarlierTranslation(file) { files.append(file) }
+                    }
+                }
+                // Natural ordering spans the entire dropped tree, independently
+                // of directory enumeration order. Keep separate drops in order.
+                try files.sort {
+                    try Task.checkCancellation()
+                    return $0.path.localizedStandardCompare($1.path) == .orderedAscending
+                }
             } else {
-                mediaToTranscribe.append(mediaURL)
+                // Explicitly selected translations are always eligible.
+                files = [url]
+            }
+            for file in files {
+                try Task.checkCancellation()
+                guard seen.insert(file.standardizedFileURL).inserted else { continue }
+                let ext = file.pathExtension.lowercased()
+                if Self.mediaExtensions.contains(ext) { media.append(file) }
+                if SubtitleParser.fileExtensions.contains(ext) { subtitles.append(file) }
             }
         }
-        for subtitleURL in subtitles where !claimedSubtitles.contains(subtitleURL.standardizedFileURL) {
-            subtitleFiles.append(SubtitleFile(
-                subtitleURL: subtitleURL,
-                mediaURL: Self.sibling(of: subtitleURL, withExtensions: Self.mediaExtensions)
-            ))
+
+        var claimedSubtitles = Set<URL>()
+        for file in media {
+            try Task.checkCancellation()
+            let folder = file.deletingLastPathComponent()
+            let stem = file.deletingPathExtension().lastPathComponent
+            if let name = try index(for: folder).subtitleNames[stem] {
+                // A listing may spell /var as /private/var. Preserve the caller's path.
+                let subtitle = folder.appendingPathComponent(name, isDirectory: false)
+                mediaWithSubtitles.append(MediaWithSubtitles(mediaURL: file, subtitleURL: subtitle))
+                claimedSubtitles.insert(subtitle.standardizedFileURL)
+            } else {
+                mediaToTranscribe.append(file)
+            }
+        }
+        for file in subtitles {
+            try Task.checkCancellation()
+            guard !claimedSubtitles.contains(file.standardizedFileURL) else { continue }
+            let folder = file.deletingLastPathComponent()
+            let stem = file.deletingPathExtension().lastPathComponent
+            let media = try index(for: folder).mediaNames[stem].map { folder.appendingPathComponent($0, isDirectory: false) }
+            subtitleFiles.append(SubtitleFile(subtitleURL: file, mediaURL: media))
         }
     }
 
-    /// Media and subtitle files: the file itself, or those inside a folder.
-    private static func files(in url: URL) -> (media: [URL], subtitles: [URL]) {
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
-            return ([], [])
-        }
-        guard isDirectory.boolValue else {
-            let fileExtension = url.pathExtension.lowercased()
-            return (mediaExtensions.contains(fileExtension) ? [url] : [], SubtitleParser.fileExtensions.contains(fileExtension) ? [url] : [])
-        }
-        let enumerator = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles])
-        let files = ((enumerator?.allObjects as? [URL]) ?? [])
-            .filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
-            .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
-        let media = files.filter { mediaExtensions.contains($0.pathExtension.lowercased()) }
-        let subtitles = files.filter { SubtitleParser.fileExtensions.contains($0.pathExtension.lowercased()) && !isEarlierTranslation($0) }
-        return (media, subtitles)
+    private static let entryKeys: Set<URLResourceKey> = [.isRegularFileKey, .isDirectoryKey, .isHiddenKey, .isSymbolicLinkKey]
+
+    static func entries(in folder: URL) -> FileManager.DirectoryEnumerator? {
+        FileManager.default.enumerator(
+            at: folder, includingPropertiesForKeys: Array(entryKeys), options: [.skipsSubdirectoryDescendants]
+        )
     }
 
-    /// "movie.简体中文.srt" when "movie.srt" or a "movie" media file is beside it.
-    private static func isEarlierTranslation(_ subtitleURL: URL) -> Bool {
-        // By string: URL.pathExtension does not accept "简体中文" as an extension.
-        let stem = subtitleURL.deletingPathExtension().lastPathComponent
-        guard let dot = stem.lastIndex(of: "."), dot != stem.startIndex else {
-            return false
+    /// A shallow listing doubles as a sibling lookup for direct drops and
+    /// recursive searches. A hidden sibling can still accompany an explicit file.
+    private struct DirectoryIndex {
+        var subfolders: [URL] = []
+        var visibleFiles: [URL] = []
+        var mediaNames: [String: String] = [:]
+        var subtitleNames: [String: String] = [:]
+
+        init(_ entries: FileManager.DirectoryEnumerator?) throws {
+            guard let entries else { return }
+            for case let file as URL in entries {
+                try Task.checkCancellation()
+                guard let values = try? file.resourceValues(forKeys: FileIntake.entryKeys) else { continue }
+                let name = file.lastPathComponent
+                let visible = values.isHidden != true && !name.hasPrefix(".")
+                if values.isDirectory == true {
+                    if visible && values.isSymbolicLink != true { subfolders.append(file) }
+                    continue
+                }
+                guard values.isRegularFile == true else { continue }
+                let ext = file.pathExtension.lowercased()
+                let stem = file.deletingPathExtension().lastPathComponent
+                // The original sibling lookup chose the lexicographically first filename.
+                if FileIntake.mediaExtensions.contains(ext) {
+                    mediaNames[stem] = min(mediaNames[stem] ?? name, name)
+                } else if SubtitleParser.fileExtensions.contains(ext) {
+                    subtitleNames[stem] = min(subtitleNames[stem] ?? name, name)
+                } else {
+                    continue
+                }
+                if visible { visibleFiles.append(file) }
+            }
         }
-        let base = subtitleURL.deletingLastPathComponent().appendingPathComponent(String(stem[..<dot]))
-        return sibling(ofStem: base, withExtensions: SubtitleParser.fileExtensions.union(mediaExtensions)) != nil
-    }
 
-    /// A file with the same name and one of `extensions`, in the same folder.
-    private static func sibling(of url: URL, withExtensions extensions: Set<String>) -> URL? {
-        sibling(ofStem: url.deletingPathExtension(), withExtensions: extensions)
-    }
-
-    private static func sibling(ofStem stem: URL, withExtensions extensions: Set<String>) -> URL? {
-        let folder = stem.deletingLastPathComponent()
-        let name = stem.lastPathComponent
-        let candidates = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey])) ?? []
-        // Rebuilt from `folder`: the listing may spell it differently
-        // (/private/var for /var), and URLs are compared by path.
-        return candidates
-            .filter { $0.deletingPathExtension().lastPathComponent == name && extensions.contains($0.pathExtension.lowercased()) }
-            .filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
-            .map { folder.appendingPathComponent($0.lastPathComponent) }
-            .min { $0.lastPathComponent < $1.lastPathComponent }
+        /// "movie.简体中文.srt" when "movie.srt" or a "movie" media file is beside it.
+        func isEarlierTranslation(_ file: URL) -> Bool {
+            guard SubtitleParser.fileExtensions.contains(file.pathExtension.lowercased()) else { return false }
+            // URL.pathExtension does not accept "简体中文" as an extension.
+            let stem = file.deletingPathExtension().lastPathComponent
+            guard let dot = stem.lastIndex(of: "."), dot != stem.startIndex else { return false }
+            let base = String(stem[..<dot])
+            return subtitleNames[base] != nil || mediaNames[base] != nil
+        }
     }
 }
