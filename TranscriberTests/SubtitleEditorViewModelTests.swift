@@ -56,7 +56,7 @@ struct SubtitleEditorViewModelTests {
     @Test func editedTextIsNoLongerDoubtfulAndIsReported() {
         let editor = TestLines.editor([TestLines.line(0, 1_000, "guess", isDoubtful: true)])
         var reported: [TimedText] = []
-        editor.onChange = { reported = $0 }
+        editor.onChange = { lines, _ in reported = lines }
         #expect(editor.rows[0].isDoubtful)
         editor.select([0])
         editor.setText("checked")

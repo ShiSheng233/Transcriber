@@ -59,7 +59,7 @@ struct SubtitleEditorSpellingTests {
     @Test func replaceAllCorrectsEveryLineAsOneUndoStep() throws {
         let editor = makeEditor(selecting: 0)
         var reported: [TimedText] = []
-        editor.onChange = { reported = $0 }
+        editor.onChange = { lines, _ in reported = lines }
         let first = try #require(editor.firstMisspelling())
         #expect(first.word == "Starbcks")
         var outcome: (changedLineCount: Int, next: SubtitleEditorViewModel.Misspelling?) = (0, nil)

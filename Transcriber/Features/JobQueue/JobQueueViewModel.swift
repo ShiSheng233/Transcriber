@@ -62,8 +62,8 @@ final class JobQueueViewModel {
     @ObservationIgnored private var modelObserver: ObservationBinder?
     @ObservationIgnored private var editTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var revisions: [UUID: Int] = [:]
-    /// Staged only until the editor accepts a retranscription via its onEdit callback.
-    @ObservationIgnored private var pendingOriginals: (jobID: UUID, lines: [TimedText], originals: [TimedText])?
+    /// Protect source-line edits until a queue snapshot acknowledges them.
+    @ObservationIgnored private var editedOriginals: [UUID: [TimedText]] = [:]
 
     init(queue: JobQueue, settingsStore: SettingsStore, apiKeyStore: any APIKeyStoring, library: ModelLibrary) {
         self.queue = queue
@@ -263,16 +263,14 @@ final class JobQueueViewModel {
     }
 
     /// The editor changed a job's subtitles; they are written on Save.
-    func updateSubtitles(of jobID: UUID, to lines: [TimedText]) {
+    func updateSubtitles(of jobID: UUID, to lines: [TimedText], originals: [TimedText]? = nil) {
         guard let index = jobs.firstIndex(where: { $0.id == jobID }), jobs[index].status == .completed else { return }
-        var originals: [TimedText]?
-        if let pending = pendingOriginals, pending.jobID == jobID {
-            if pending.lines == lines { originals = pending.originals }
-            pendingOriginals = nil
-        }
         // Switching away and back before the next actor snapshot must show this edit.
         jobs[index].segments = lines
-        if let originals { jobs[index].linesBeforeLanguageModel = originals }
+        if let originals {
+            jobs[index].linesBeforeLanguageModel = originals
+            editedOriginals[jobID] = originals
+        }
         markEdited(jobID)
         let previous = editTasks[jobID]
         editTasks[jobID] = Task { [queue] in
@@ -298,16 +296,21 @@ final class JobQueueViewModel {
     /// changed since.
     func applyRetranscription(_ result: JobQueue.Retranscription, sentLines: [TimedText], to jobID: UUID) -> Bool {
         guard jobs.first(where: { $0.id == jobID })?.segments == sentLines else { return false }
-        if let originals = result.originals {
-            pendingOriginals = (jobID, result.lines, originals)
-        }
-        updateSubtitles(of: jobID, to: result.lines)
+        updateSubtitles(of: jobID, to: result.lines, originals: result.originals)
         return true
     }
 
     private func markEdited(_ jobID: UUID) {
         revisions[jobID, default: 0] += 1
         unsavedJobIDs.insert(jobID)
+    }
+
+    /// A newer queue snapshot can replace the one acknowledging a source
+    /// edit. Once the edit is committed, let later proofreading through.
+    private func waitForEdits(to jobID: UUID) async {
+        let revision = revisions[jobID]
+        await editTasks[jobID]?.value
+        if revision == revisions[jobID] { editedOriginals[jobID] = nil }
     }
 
     private func hasEditorRequest(_ jobID: UUID) -> Bool {
@@ -339,7 +342,7 @@ final class JobQueueViewModel {
         }
         retranslatingJobIDs.insert(jobID)
         defer { retranslatingJobIDs.remove(jobID) }
-        await editTasks[jobID]?.value
+        await waitForEdits(to: jobID)
         let result = try await queue.retranslate(lineIndices, of: lines, in: jobID, with: llm)
         if result.correctedOriginals != nil, jobs.first(where: { $0.id == jobID })?.writesOriginalLines == true {
             markEdited(jobID)
@@ -366,7 +369,7 @@ final class JobQueueViewModel {
         }
         retranslatingJobIDs.insert(jobID)
         defer { retranslatingJobIDs.remove(jobID) }
-        await editTasks[jobID]?.value
+        await waitForEdits(to: jobID)
         let result = try await queue.proofread(lineIndices, of: lines, in: jobID, with: llm)
         if result.correctedOriginals, result.correctedCount > 0, jobs.first(where: { $0.id == jobID })?.writesOriginalLines == true {
             markEdited(jobID)
@@ -390,23 +393,16 @@ final class JobQueueViewModel {
         let configuration = settingsStore.settings.queueConfiguration(apiKeys: apiKeyStore)
         retranscribingJobIDs.insert(jobID)
         defer { retranscribingJobIDs.remove(jobID) }
-        await editTasks[jobID]?.value
-        let result = try await queue.retranscribe(
+        await waitForEdits(to: jobID)
+        return try await queue.retranscribe(
             lineIndices, of: lines, in: jobID, model: library.selectedModel, configuration: configuration
         )
-        if let originals = result.originals, selectedJobID == jobID, selectedJob?.segments == lines,
-           selectedJob?.linesBeforeLanguageModel != originals {
-            pendingOriginals = (jobID, result.lines, originals)
-            // A source-only correction does not trigger the editor's text-change callback.
-            if result.lines == lines { updateSubtitles(of: jobID, to: lines) }
-        }
-        return result
     }
 
     /// Writes the job's subtitle files again.
     func saveSubtitles(of jobID: UUID) async throws {
         let revision = revisions[jobID]
-        await editTasks[jobID]?.value
+        await waitForEdits(to: jobID)
         _ = try await queue.saveSubtitles(of: jobID)
         guard revision == revisions[jobID] else { return }
         editTasks[jobID] = nil
@@ -591,6 +587,7 @@ final class JobQueueViewModel {
         unsavedJobIDs.remove(jobID)
         revisions[jobID] = nil
         editTasks[jobID] = nil
+        editedOriginals[jobID] = nil
         Task { await queue.remove(jobID) }
     }
 
@@ -601,6 +598,7 @@ final class JobQueueViewModel {
             for jobID in removable where !unsavedJobIDs.contains(jobID) && !hasEditorRequest(jobID) {
                 revisions[jobID] = nil
                 editTasks[jobID] = nil
+                editedOriginals[jobID] = nil
                 await queue.remove(jobID)
             }
         }
@@ -608,7 +606,6 @@ final class JobQueueViewModel {
 
     func select(jobID: UUID?) {
         awaitedSelection = nil
-        if jobID != selectedJobID { pendingOriginals = nil }
         selectedJobID = jobID
     }
 
@@ -634,6 +631,13 @@ final class JobQueueViewModel {
             if editTasks[id] != nil, incoming[index].status == .completed,
                let local = jobs.first(where: { $0.id == id }), local.segments != incoming[index].segments {
                 incoming[index].segments = local.segments
+            }
+            if let originals = editedOriginals[id], incoming[index].status == .completed {
+                if incoming[index].linesBeforeLanguageModel == originals {
+                    editedOriginals[id] = nil
+                } else {
+                    incoming[index].linesBeforeLanguageModel = originals
+                }
             }
         }
         if !unsavedJobIDs.isEmpty { unsavedJobIDs.formIntersection(incoming.map(\.id)) }

@@ -21,13 +21,13 @@ final class SubtitleEditorViewModel {
         let text: String
         /// The line before the language model changed it; empty if unknown.
         let source: String
-        let isPlaying: Bool
+        var isPlaying: Bool
         /// The speech model's own checks failed for this line.
         let isDoubtful: Bool
         /// The model's numbers, for the row's tooltip; empty without them.
         let confidenceSummary: String
         /// Overlaps the active line in time (Aegisub shows it in red).
-        let overlapsActiveLine: Bool
+        var overlapsActiveLine: Bool
     }
 
     /// Aegisub's warning (15 CPS) and error (30 CPS) thresholds are 15 CPS apart.
@@ -62,8 +62,9 @@ final class SubtitleEditorViewModel {
 
     /// The window's undo manager; set by the view.
     @ObservationIgnored weak var undoManager: UndoManager?
-    /// Edited lines, for the queue to keep.
-    @ObservationIgnored var onChange: ([TimedText]) -> Void = { _ in }
+    /// Ordinary edits leave the queue's originals alone. A retranscription and
+    /// its undo/redo replace the two tracks together, even for a source-only edit.
+    @ObservationIgnored var onChange: ([TimedText], [TimedText]?) -> Void = { _, _ in }
 
     @ObservationIgnored private var lastTyping: (index: Int, date: Date)?
     @ObservationIgnored private(set) var editingSession = UUID()
@@ -96,10 +97,18 @@ final class SubtitleEditorViewModel {
         timingPreview ?? lines
     }
 
-    /// Each line's original, when the language model changed the file.
-    var sources: [String?] {
-        SubtitleSources.originals(of: displayedLines, in: originalLines)
+    /// The table and edit box share one mapping, including simultaneous
+    /// speakers. Playback and selection only change the two row highlights.
+    private struct Grid {
+        let lines: [TimedText]
+        let originals: [TimedText]
+        let sources: [String?]?
+        let warningThreshold: Double
+        let activeIndex: Int?
+        let playingIndex: Int?
+        let rows: [Row]
     }
+    @ObservationIgnored private var cachedGrid: Grid?
 
     var hasSources: Bool {
         !originalLines.isEmpty
@@ -128,18 +137,43 @@ final class SubtitleEditorViewModel {
     }
 
     var activeSource: String? {
-        guard hasSources, let index = activeIndex else { return nil }
-        let matches = SubtitleSources.exactIndices(of: displayedLines, in: originalLines)
-        if let match = matches[index] { return originalLines[match].text }
-        return SubtitleSources.originals(of: [displayedLines[index]], in: originalLines).first ?? nil
+        guard showsSourceColumn, let index = activeIndex else { return nil }
+        return grid.sources?[index]
     }
 
-    var rows: [Row] {
+    var rows: [Row] { grid.rows }
+
+    private var grid: Grid {
         let lines = displayedLines
-        let overlaps = activeIndex.map { SubtitleEditing.overlapping($0, in: lines) } ?? []
-        let sources = hasSources ? sources : Array(repeating: nil, count: lines.count)
+        let originals = showsSourceColumn ? originalLines : []
         let warningThreshold = qaThresholds.maxCharactersPerSecond
-        return lines.enumerated().map { index, line in
+        let active = activeIndex
+        let playing = playingIndex
+        let previous = cachedGrid
+        if let previous, previous.activeIndex == active, previous.playingIndex == playing,
+           previous.warningThreshold == warningThreshold, previous.lines == lines, previous.originals == originals {
+            return previous
+        }
+        let sources: [String?]?
+        if originals.isEmpty {
+            sources = nil
+        } else if let previous, previous.originals == originals,
+                  previous.lines.elementsEqual(lines, by: { $0.start == $1.start && $0.end == $1.end }) {
+            sources = previous.sources
+        } else {
+            sources = SubtitleSources.originals(of: lines, in: originals)
+        }
+        let overlaps = active.map { SubtitleEditing.overlapping($0, in: lines) } ?? []
+        let rows: [Row] = lines.enumerated().map { index, line in
+            let source = sources?[index]
+            if let previous, previous.warningThreshold == warningThreshold,
+               previous.lines.indices.contains(index), previous.lines[index] == line,
+               previous.sources?[index] == source {
+                var row = previous.rows[index]
+                row.isPlaying = index == playing
+                row.overlapsActiveLine = overlaps.contains(index)
+                return row
+            }
             let speed = SubtitleEditing.charactersPerSecond(line)
             let warning = speed.map { speed in
                 speed <= warningThreshold ? 0
@@ -154,13 +188,17 @@ final class SubtitleEditorViewModel {
                 readingSpeedWarning: warning,
                 // The grid shows breaks as Aegisub does; the edit box has the real text.
                 text: line.text.replacingOccurrences(of: "\n", with: " ⏎ "),
-                source: sources[index]?.replacingOccurrences(of: "\n", with: " ⏎ ") ?? "",
-                isPlaying: index == playingIndex,
+                source: source?.replacingOccurrences(of: "\n", with: " ⏎ ") ?? "",
+                isPlaying: index == playing,
                 isDoubtful: line.confidence?.isDoubtful ?? false,
                 confidenceSummary: line.confidence.map(Self.summary(of:)) ?? "",
                 overlapsActiveLine: overlaps.contains(index)
             )
         }
+        let grid = Grid(lines: lines, originals: originals, sources: sources, warningThreshold: warningThreshold,
+                        activeIndex: active, playingIndex: playing, rows: rows)
+        cachedGrid = grid
+        return grid
     }
 
     private static func summary(of confidence: RecognitionConfidence) -> String {
@@ -205,6 +243,7 @@ final class SubtitleEditorViewModel {
     }
 
     private func resetEditingSession() {
+        cachedGrid = nil
         undoManager?.removeAllActions(withTarget: self)
         lastTyping = nil
         editingSession = UUID()
@@ -280,7 +319,7 @@ final class SubtitleEditorViewModel {
         let outcome = SubtitleEditing.setText(index, to: text, in: lines)
         if let lastTyping, lastTyping.index == index, Date().timeIntervalSince(lastTyping.date) < Self.typingUndoWindow {
             lines = outcome.lines  // part of the current undo step
-            onChange(lines)
+            onChange(lines, nil)
         } else {
             apply(outcome, actionName: String(localized: "Edit Text"), keepsSelection: true)
             lastTyping = (index, Date())
@@ -528,9 +567,11 @@ final class SubtitleEditorViewModel {
     /// new lines are selected. Nothing happens if the lines changed since
     /// the request (returns false).
     @discardableResult
-    func applyRetranscription(_ newLines: [TimedText], sentLines: [TimedText], newLineIndices: [Int]) -> Bool {
+    func applyRetranscription(
+        _ newLines: [TimedText], sentLines: [TimedText], newLineIndices: [Int], originals: [TimedText]? = nil
+    ) -> Bool {
         guard isEditable, lines == sentLines else { return false }
-        replace(lines: newLines, selection: newLineIndices, actionName: String(localized: "Retranscribe"))
+        replace(lines: newLines, selection: newLineIndices, actionName: String(localized: "Retranscribe"), originals: originals)
         return true
     }
 
@@ -554,23 +595,56 @@ final class SubtitleEditorViewModel {
         replace(lines: outcome.lines, selection: keepsSelection ? selection : outcome.selection, actionName: actionName)
     }
 
+    /// Proofreading can update the source track outside the undo stack. Carry
+    /// those corrections across a split/join by matching unchanged source cues,
+    /// including their text. Identical cues are paired in file order.
+    private func restoredOriginals(_ previous: [TimedText], replacing expected: [TimedText]) -> [TimedText]? {
+        guard originalLines != expected else { return previous }
+        guard originalLines.count == expected.count else { return nil }
+        let before = Dictionary(grouping: previous.indices) { previous[$0] }
+        let after = Dictionary(grouping: expected.indices) { expected[$0] }
+        var restored = previous
+        for (cue, indices) in after where indices.contains(where: { originalLines[$0] != cue }) {
+            guard let destinations = before[cue], destinations.count == indices.count else { return nil }
+            for (index, destination) in zip(indices, destinations) {
+                let corrected = originalLines[index]
+                guard corrected.start == cue.start, corrected.end == cue.end else { return nil }
+                restored[destination] = corrected
+            }
+        }
+        return restored
+    }
+
     /// One undo step; undoing registers the redo the same way.
-    func replace(lines newLines: [TimedText], selection newSelection: [Int], actionName: String) {
+    func replace(lines newLines: [TimedText], selection newSelection: [Int], actionName: String, originals: [TimedText]? = nil) {
         lastTyping = nil
         cancelTimingPreview()
-        guard newLines != lines else {
+        let changedOriginals = originals.flatMap { $0 == originalLines ? nil : $0 }
+        guard newLines != lines || changedOriginals != nil else {
             select(newSelection)
             return
         }
         let previousLines = lines
+        let previousOriginals = changedOriginals == nil ? nil : originalLines
         let previousSelection = selection
         undoManager?.registerUndo(withTarget: self) { editor in
-            editor.replace(lines: previousLines, selection: previousSelection, actionName: actionName)
+            var originals: [TimedText]?
+            if let previousOriginals, let changedOriginals {
+                guard let restored = editor.restoredOriginals(previousOriginals, replacing: changedOriginals) else {
+                    // A correction to the replaced cue itself has no safe
+                    // destination. Older whole-track snapshots are stale too.
+                    editor.undoManager?.removeAllActions(withTarget: editor)
+                    return
+                }
+                originals = restored
+            }
+            editor.replace(lines: previousLines, selection: previousSelection, actionName: actionName, originals: originals)
         }
         undoManager?.setActionName(actionName)
+        if let changedOriginals { originalLines = changedOriginals }
         lines = newLines
         selection = newSelection.filter(newLines.indices.contains)
         refreshPlayingIndex()
-        onChange(newLines)
+        onChange(newLines, changedOriginals)
     }
 }

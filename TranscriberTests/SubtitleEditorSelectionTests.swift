@@ -89,9 +89,39 @@ struct SubtitleEditorSelectionTests {
         #expect(!editor.showsSourceColumn)
         #expect(editor.activeSource == nil)
         editor.load(TestLines.three, originalLines: TestLines.three, isEditable: true)
+        editor.select([1])
+        #expect(editor.rows[1].source == "two")
         editor.setPrefersSourceColumn(false)
         #expect(editor.hasSources)
         #expect(!editor.showsSourceColumn)
+        #expect(editor.activeSource == nil)
+        #expect(editor.rows.allSatisfy { $0.source.isEmpty })
+        editor.setPrefersSourceColumn(true)
+        #expect(editor.activeSource == "two")
+        #expect(editor.rows[1].source == "two")
+    }
+
+    @Test func gridTracksPlaybackSelectionOriginalCorrectionsAndTimingPreviews() {
+        var originals = [TestLines.line(0, 1_000, "A"), TestLines.line(0, 1_000, "B")]
+        let editor = TestLines.editor(originals, originals: originals)
+        editor.select([1])
+        #expect(editor.activeSource == "B")
+        #expect(editor.rows.map(\.overlapsActiveLine) == [true, false])
+        editor.playbackTimeChanged(to: .zero, isPlaying: true)
+        #expect(editor.rows.map(\.isPlaying) == [true, false])
+        #expect(editor.rows.map(\.overlapsActiveLine) == [false, true])
+        editor.setText("new")
+        #expect(editor.rows[0].text == "new")
+        #expect(editor.activeSource == "A")
+        originals[0].text = "corrected"
+        editor.follow(editor.lines, originalLines: originals, isEditable: true)
+        #expect(editor.rows[0].source == "corrected")
+        #expect(editor.activeSource == "corrected")
+        editor.previewShift(by: AudioTime(seconds: 2))
+        #expect(editor.activeSource == nil)
+        #expect(editor.rows[0].source.isEmpty)
+        editor.cancelTimingPreview()
+        #expect(editor.activeSource == "corrected")
     }
 
     @Test func aRunningJobsLinesAreFollowedUntilTheEditorOwnsThem() {
@@ -161,5 +191,74 @@ struct SubtitleEditorSelectionTests {
         #expect(editor.applyRetranscription(newLines, sentLines: sent, newLineIndices: [1]))
         #expect(editor.lines == newLines)
         #expect(editor.selection == [1])
+    }
+
+    @Test(arguments: [false, true])
+    func retranscriptionUndoAndRedoRestoreBothTracks(sourceOnly: Bool) {
+        let lines = [TestLines.line(0, 1_000, "old")]
+        let originals = [TestLines.line(0, 1_000, "原文")]
+        let editor = TestLines.editor(lines, originals: originals, undoManager: undoManager)
+        editor.select([0])
+        let newLines = sourceOnly ? lines : [TestLines.line(0, 500, "first"), TestLines.line(500, 1_000, "second")]
+        let newOriginals = sourceOnly
+            ? [TestLines.line(0, 1_000, "訂正")]
+            : [TestLines.line(0, 500, "前半"), TestLines.line(500, 1_000, "後半")]
+        var reported: [([TimedText], [TimedText]?)] = []
+        editor.onChange = { reported.append(($0, $1)) }
+        undoManager.step {
+            #expect(editor.applyRetranscription(newLines, sentLines: lines, newLineIndices: Array(newLines.indices), originals: newOriginals))
+        }
+        #expect(editor.originalLines == newOriginals)
+        #expect(editor.rows.map(\.source) == newOriginals.map(\.text))
+        undoManager.undo()
+        #expect(editor.lines == lines)
+        #expect(editor.selection == [0])
+        #expect(editor.originalLines == originals)
+        #expect(editor.activeSource == "原文")
+        undoManager.redo()
+        #expect(editor.lines == newLines)
+        #expect(editor.originalLines == newOriginals)
+        #expect(editor.selection == Array(newLines.indices))
+        #expect(reported.map { $0.0 } == [newLines, lines, newLines])
+        #expect(reported.compactMap { $0.1 } == [newOriginals, originals, newOriginals])
+    }
+
+    @Test func undoKeepsProofreadingOfTheSecondSimultaneousSpeakerAfterAnEarlierSplit() {
+        let first = TestLines.line(0, 1_000, "first")
+        let speaker = TestLines.line(2_000, 3_000, "same")
+        let original = [first, speaker, speaker]
+        let editor = TestLines.editor(original, originals: original, undoManager: undoManager)
+        let split = [TestLines.line(0, 500, "part 1"), TestLines.line(500, 1_000, "part 2"), speaker, speaker]
+        undoManager.step {
+            editor.applyRetranscription(split, sentLines: original, newLineIndices: [0, 1], originals: split)
+        }
+        var corrected = split
+        corrected[3].text = "corrected second"
+        editor.follow(split, originalLines: corrected, isEditable: true)
+        undoManager.undo()
+        #expect(editor.lines == original)
+        #expect(editor.originalLines.map(\.text) == ["first", "same", "corrected second"])
+        var correctedAgain = editor.originalLines
+        correctedAgain[1].text = "corrected first"
+        editor.follow(original, originalLines: correctedAgain, isEditable: true)
+        undoManager.redo()
+        #expect(editor.lines == split)
+        #expect(editor.originalLines.map(\.text) == ["part 1", "part 2", "corrected first", "corrected second"])
+    }
+
+    @Test func aCorrectionToTheReplacedSourceCannotBeRolledBackByAStaleUndo() {
+        let editor = TestLines.editor(originals: TestLines.three, undoManager: undoManager)
+        var updated = TestLines.three
+        updated[0].text = "replacement"
+        undoManager.step {
+            editor.applyRetranscription(updated, sentLines: TestLines.three, newLineIndices: [0], originals: updated)
+        }
+        var corrected = updated
+        corrected[0].text = "external correction"
+        editor.follow(updated, originalLines: corrected, isEditable: true)
+        undoManager.undo()
+        #expect(editor.lines == updated)
+        #expect(editor.originalLines == corrected)
+        #expect(!undoManager.canRedo)
     }
 }

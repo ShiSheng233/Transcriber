@@ -54,8 +54,8 @@ final class MainWindowController: NSWindowController {
         detailViewModel = JobDetailViewModel(waveformLoader: waveformLoader, videoFramesLoader: videoFramesLoader, spellChecker: spellChecker)
         detailViewController = JobDetailViewController(viewModel: detailViewModel)
         inspectorViewController = JobInspectorViewController(queue: queueViewModel, editor: detailViewModel.editor)
-        detailViewModel.onEdit = { [queueViewModel] jobID, lines in
-            queueViewModel.updateSubtitles(of: jobID, to: lines)
+        detailViewModel.onEdit = { [queueViewModel] jobID, lines, originals in
+            queueViewModel.updateSubtitles(of: jobID, to: lines, originals: originals)
         }
         detailViewController.onDropFiles = { [queueViewModel] urls in queueViewModel.addFiles(urls) }
 
@@ -638,6 +638,8 @@ extension MainWindowController: SubtitleEditorCommands {
                     alert.informativeText = String(localized: "\(result.unansweredCount) of \(lineIndices.count) lines got no answer and kept their text. The Activity window has the details.")
                     alert.beginSheetModal(for: window) { _ in }
                 }
+            } catch is CancellationError {
+                return
             } catch {
                 if let window {
                     NSAlert(error: error).beginSheetModal(for: window) { _ in }
@@ -673,6 +675,8 @@ extension MainWindowController: SubtitleEditorCommands {
                         : String(localized: "\(result.unansweredCount) of \(lineIndices.count) lines got no answer and kept their text. The Activity window has the details.")
                     alert.beginSheetModal(for: window) { _ in }
                 }
+            } catch is CancellationError {
+                return
             } catch {
                 if let window {
                     NSAlert(error: error).beginSheetModal(for: window) { _ in }
@@ -692,7 +696,9 @@ extension MainWindowController: SubtitleEditorCommands {
             do {
                 let result = try await queueViewModel.retranscribe(lineIndices, of: sentLines, in: jobID)
                 let isApplied = detailViewModel.shownJobID == jobID
-                    ? editor.applyRetranscription(result.lines, sentLines: sentLines, newLineIndices: result.newLineIndices)
+                    ? editor.applyRetranscription(
+                        result.lines, sentLines: sentLines, newLineIndices: result.newLineIndices, originals: result.originals
+                    )
                     : queueViewModel.applyRetranscription(result, sentLines: sentLines, to: jobID)
                 guard let window else { return }
                 if !isApplied {
@@ -706,6 +712,8 @@ extension MainWindowController: SubtitleEditorCommands {
                     alert.informativeText = String(localized: "\(untranslated) of \(result.newLineIndices.count) new lines got no answer from the language model; use Retranslate Selected Lines to try again.")
                     alert.beginSheetModal(for: window) { _ in }
                 }
+            } catch is CancellationError {
+                return
             } catch {
                 if let window {
                     NSAlert(error: error).beginSheetModal(for: window) { _ in }

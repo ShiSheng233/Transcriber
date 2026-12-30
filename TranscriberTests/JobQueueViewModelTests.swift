@@ -274,6 +274,25 @@ final class JobQueueViewModelTests {
         #expect(model.unsavedJobIDs == Set(ids))
     }
 
+    @Test func originalOnlyEditsSurviveReselectionAndDoNotHideSubsequentCorrections() async throws {
+        let url = try makeFile("bilingual.srt")
+        let id = try #require(await queue.openSubtitles([(url, nil)]).first)
+        try await waitUntil { self.viewModel.jobs.first?.id == id }
+        let lines = try #require(viewModel.jobs.first?.segments)
+        var source = lines
+        source[0].text = "edited original"
+        viewModel.updateSubtitles(of: id, to: lines, originals: source)
+        viewModel.select(jobID: nil)
+        viewModel.select(jobID: id)
+        #expect(viewModel.selectedJob?.linesBeforeLanguageModel == source)
+        #expect(viewModel.unsavedJobIDs == [id])
+        try await viewModel.saveSubtitles(of: id)
+        source[0].text = "proofread original"
+        await queue.replaceSegments(of: id, with: lines, originals: source)
+        try await waitUntil { self.viewModel.selectedJob?.linesBeforeLanguageModel == source }
+        #expect(viewModel.selectedJob?.segments == lines)
+    }
+
     @Test func aFileThatCouldNotBeReadOpensOnRetry() async throws {
         let file = folder.appendingPathComponent("late.srt")
         try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)

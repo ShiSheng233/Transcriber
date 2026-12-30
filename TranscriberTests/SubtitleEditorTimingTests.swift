@@ -70,7 +70,7 @@ struct SubtitleEditorTimingTests {
         undoManager.step { editor.setText("changed") }
         undoManager.undo()
         var edits = 0
-        editor.onChange = { _ in edits += 1 }
+        editor.onChange = { _, _ in edits += 1 }
         undoManager.step { editor.makeContinuous(changing: .start) }
         #expect(edits == 0)
         #expect(undoManager.canRedo)

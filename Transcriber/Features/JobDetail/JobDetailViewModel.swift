@@ -70,7 +70,7 @@ final class JobDetailViewModel {
     @ObservationIgnored private(set) var spatialAnalysisTask: Task<Void, Never>?
 
     /// Edits to the shown job, for the queue to keep.
-    @ObservationIgnored var onEdit: (UUID, [TimedText]) -> Void = { _, _ in }
+    @ObservationIgnored var onEdit: (UUID, [TimedText], [TimedText]?) -> Void = { _, _, _ in }
     /// Switches the shown subtitle file to the other mode, with the editor's lines.
     @ObservationIgnored var onSwitchMode: (UUID, JobQueueViewModel.SubtitleMode, [TimedText]) -> Void = { _, _, _ in }
 
@@ -96,10 +96,10 @@ final class JobDetailViewModel {
         editor.setChecksSpellingWhileTyping(
             userDefaults.object(forKey: Self.spellingWhileTypingKey) == nil || userDefaults.bool(forKey: Self.spellingWhileTypingKey)
         )
-        editor.onChange = { [weak self] lines in
+        editor.onChange = { [weak self] lines, originals in
             guard let self else { return }
             updateSpatialAnalysis()
-            if let jobID = shownJobID { onEdit(jobID, lines) }
+            if let jobID = shownJobID { onEdit(jobID, lines, originals) }
         }
     }
 

@@ -240,13 +240,41 @@ final class JobDetailViewModelTests {
         let detail = makeViewModel()
         let job = Self.editingJob()
         var reported: (UUID, [TimedText])?
-        detail.onEdit = { reported = ($0, $1) }
+        detail.onEdit = { jobID, lines, _ in reported = (jobID, lines) }
         detail.show(job)
         #expect(detail.editor.isEditable)
         detail.editor.select([0])
         detail.editor.setText("edited")
         #expect(reported?.0 == job.id)
         #expect(reported?.1.first?.text == "edited")
+    }
+
+    @Test func undoReportsTheOldOriginalForBilingualExport() {
+        let detail = makeViewModel()
+        let manager = UndoManager()
+        detail.editor.undoManager = manager
+        var job = Self.editingJob(lines: [TestLines.line(0, 1_000, "one")], mediaURL: nil)
+        job.writesOriginalLines = true
+        job.linesBeforeLanguageModel = [TestLines.line(0, 1_000, "いち")]
+        detail.show(job)
+        detail.onEdit = { jobID, lines, originals in
+            #expect(jobID == job.id)
+            job.segments = lines
+            if let originals { job.linesBeforeLanguageModel = originals }
+        }
+        manager.step {
+            detail.editor.applyRetranscription(
+                [TestLines.line(0, 1_000, "two")], sentLines: job.segments, newLineIndices: [0],
+                originals: [TestLines.line(0, 1_000, "に")]
+            )
+        }
+        #expect(job.originalsToWrite(for: job.segments) == ["に"])
+        manager.undo()
+        #expect(job.segments.first?.text == "one")
+        #expect(job.originalsToWrite(for: job.segments) == ["いち"])
+        manager.redo()
+        #expect(job.segments.first?.text == "two")
+        #expect(job.originalsToWrite(for: job.segments) == ["に"])
     }
 
     @Test func theSubtitleUnderThePlayheadIsShownOverTheVideo() {

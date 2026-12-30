@@ -43,7 +43,7 @@ struct SubtitleEditorConsistencyTests {
         let original = [Self.line(0, "ナナミ、来て"), Self.line(2, "ななみ、待って"), Self.line(4, "ﾅﾅﾐちゃん"), Self.line(6, "おはよう")]
         editor.load(original, isEditable: true)
         var reported: [TimedText] = []
-        editor.onChange = { reported = $0 }
+        editor.onChange = { lines, _ in reported = lines }
 
         let group = try #require(editor.termVariantGroups(glossaryTerms: []).first)
         #expect(group.suggestedSpelling == "ナナミ")
