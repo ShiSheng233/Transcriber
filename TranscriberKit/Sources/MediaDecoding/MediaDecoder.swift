@@ -57,12 +57,22 @@ public struct MediaDecoder: Sendable {
         chunkSize: Int = Self.defaultChunkSize,
         consume: ((left: [Float], right: [Float])) throws -> Void
     ) throws -> Bool {
-        try Task.checkCancellation()
-        let input = try MediaInput(url: url, read: MediaRead())
+        try decodeStereoAudio(at: url, chunkSize: chunkSize, read: MediaRead(), requireStereo: false, consume: consume)
+    }
+
+    /// Spatial analysis has no use for mono audio. The public stereo decoder
+    /// still delivers upmixed channels when explicitly requested.
+    package func decodeStereoAudio(
+        at url: URL, chunkSize: Int = Self.defaultChunkSize, read: MediaRead, requireStereo: Bool,
+        consume: ((left: [Float], right: [Float])) throws -> Void
+    ) throws -> Bool {
+        try read.checkCancellation()
+        let input = try MediaInput(url: url, read: read)
         let stereoChannelCount: Int32 = 2
+        if requireStereo && input.channelCount < stereoChannelCount { return false }
         let packedChunkSize = min(max(chunkSize, 1), Int.max / Int(stereoChannelCount)) * Int(stereoChannelCount)
         _ = try decode(input, deliveringEvery: packedChunkSize, channelCount: stereoChannelCount) { samples in
-            try Task.checkCancellation()
+            try read.checkCancellation()
             var left: [Float] = []
             var right: [Float] = []
             left.reserveCapacity(samples.count / Int(stereoChannelCount))
@@ -73,12 +83,12 @@ public struct MediaDecoder: Sendable {
             }
             try consume((left, right))
         }
-        try Task.checkCancellation()
+        try read.checkCancellation()
         return input.channelCount >= stereoChannelCount
     }
 
     /// Keep up to 110 MiB of samples in memory. For longer or unmeasured
-    /// inputs spool one minute at a time, with a ceiling of 1.72 GiB on disk.
+    /// inputs spool s16 one minute at a time, up to 8 hours (about 879 MiB).
     package func prefetchAudio(
         at url: URL,
         memoryBudget: AudioTime = AudioTime(seconds: 30 * 60),
@@ -97,21 +107,16 @@ public struct MediaDecoder: Sendable {
             // apps. A concurrent write can still fail and discard this prefetch.
             let volume = try FileManager.default.temporaryDirectory.resourceValues(forKeys: [.volumeAvailableCapacityKey])
             guard let freeBytes = volume.volumeAvailableCapacity else { return nil }
-            let sampleLimit = min(storageBudget.samples, freeBytes / 2 / MemoryLayout<Float>.stride)
+            let sampleLimit = min(storageBudget.samples, freeBytes / 2 / MemoryLayout<Int16>.stride)
             if let duration, duration > AudioTime(samples: sampleLimit).seconds { return nil }
-            let file = try AudioPrefetch.temporaryFile()
-            var sampleCount = 0
+            var writer = try AudioPrefetch.DiskWriter(sampleLimit: sampleLimit)
             // Also cap each chunk before the resampler fills timestamp gaps.
             let chunkLimit = AudioTime(samples: Self.defaultChunkSize * 2)
             let output = try decode(input, deliveringEvery: Self.defaultChunkSize, prefetchBudget: chunkLimit) { samples in
-                guard samples.count <= sampleLimit - sampleCount else {
-                    throw AudioResampler.SampleLimitExceeded.exceeded
-                }
-                try read.checkCancellation()
-                try samples.withUnsafeBytes { try file.write(contentsOf: $0) }
-                sampleCount += samples.count
+                try writer.append(samples, read: read)
             }
-            return .file(file, sampleCount: sampleCount, timestampJumps: output.timestampJumps)
+            try read.checkCancellation()
+            return .file(writer.file, sampleCount: writer.sampleCount, timestampJumps: output.timestampJumps)
         } catch is AudioResampler.SampleLimitExceeded {
             return nil
         } catch MediaDecodingError.unsafeAudioTimestamp {

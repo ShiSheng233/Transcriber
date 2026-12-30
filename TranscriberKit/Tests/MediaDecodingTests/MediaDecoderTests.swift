@@ -174,7 +174,48 @@ struct MediaDecoderTests {
         let disk = try #require(try decoder.prefetchAudio(at: url, memoryBudget: .zero))
         #expect(try await memory.decodedAudio() == expected)
         #expect(try await disk.decodedAudio() == expected)
+        guard case .file(let file, let count, _) = disk else {
+            Issue.record("A zero memory budget should spool the recording to disk")
+            return
+        }
+        #expect(try file.offset() == UInt64(count * MemoryLayout<Int16>.stride))
         #expect(try decoder.prefetchAudio(at: url, memoryBudget: .zero, storageBudget: AudioTime(seconds: 3)) == nil)
+    }
+
+    @Test func diskPrefetchRoundTripsEverySigned16BitValue() async throws {
+        let samples = (Int(Int16.min)...Int(Int16.max)).map { Float($0) * Self.leastSignificantBit }
+        var writer = try AudioPrefetch.DiskWriter(sampleLimit: samples.count)
+        let read = MediaRead()
+        // The shorter last write must not include stale samples from the first chunk.
+        try writer.append(Array(samples.dropLast()), read: read)
+        try writer.append(Array(samples.suffix(1)), read: read)
+        #expect(throws: AudioResampler.SampleLimitExceeded.self) { try writer.append([0], read: read) }
+        #expect(writer.sampleCount == samples.count)
+        let byteCount = UInt64(samples.count * MemoryLayout<Int16>.stride)
+        #expect(try writer.file.offset() == byteCount)
+        let disk = AudioPrefetch.file(writer.file, sampleCount: writer.sampleCount, timestampJumps: [])
+        let result = try await disk.decodedAudio()
+        #expect(result.samples.elementsEqual(samples))
+        #expect(try writer.file.offset() == byteCount)
+        try writer.file.truncate(atOffset: byteCount - 1)
+        await #expect(throws: CocoaError.self) { try await disk.decodedAudio() }
+    }
+
+    @Test func cancelledDiskPrefetchStopsBeforeWritingOrReading() async throws {
+        let writer = try AudioPrefetch.DiskWriter(sampleLimit: 1)
+        let write = Task {
+            var cancelledWriter = writer
+            withUnsafeCurrentTask { $0?.cancel() }
+            try cancelledWriter.append([0], read: MediaRead())
+        }
+        await #expect(throws: CancellationError.self) { try await write.value }
+        #expect(try writer.file.offset() == 0)
+        let disk = AudioPrefetch.file(writer.file, sampleCount: 1, timestampJumps: [])
+        let read = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await disk.decodedAudio()
+        }
+        await #expect(throws: CancellationError.self) { try await read.value }
     }
 
     @Test func decodesALatePCMSliceAtExactSampleBoundaries() throws {

@@ -13,7 +13,7 @@ import libswresample
 /// without holes comes out sample for sample the same.
 final class AudioResampler {
     static let outputSampleRate: Int32 = 16_000
-    private static let int16ToFloatScale: Float = 1 / 32_768
+    static let int16ToFloatScale: Float = 1 / 32_768
     /// `aresample`'s `async=1`: fill and trim only, never stretch.
     private static let fillAndTrimOnly = 1.0
     private static let maximumGapSeconds: Int64 = 30
@@ -213,12 +213,17 @@ final class AudioResampler {
             guard let destination = buffer.baseAddress else {
                 preconditionFailure("The conversion buffer has space for \(count) samples")
             }
-            let length = vDSP_Length(count)
-            var scale = Self.int16ToFloatScale
-            vDSP_vflt16(resampledInt16, 1, destination, 1, length)
-            vDSP_vsmul(destination, 1, &scale, destination, 1, length)
+            Self.normalize(resampledInt16, count: count, into: destination)
             output.append(contentsOf: UnsafeBufferPointer(start: destination, count: count))
         }
+    }
+
+    /// Identical normalization for freshly decoded and prefetched s16 samples.
+    static func normalize(_ samples: [Int16], count: Int, into destination: UnsafeMutablePointer<Float>) {
+        let length = vDSP_Length(count)
+        var scale = int16ToFloatScale
+        vDSP_vflt16(samples, 1, destination, 1, length)
+        vDSP_vsmul(destination, 1, &scale, destination, 1, length)
     }
 
     enum SampleLimitExceeded: Error {
