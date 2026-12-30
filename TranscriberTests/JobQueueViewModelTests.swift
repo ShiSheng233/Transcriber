@@ -1,5 +1,6 @@
 import Foundation
 import JobQueue
+import LLMTranslation
 import SubtitleExport
 import Testing
 import TranscriberCore
@@ -47,7 +48,7 @@ final class JobQueueViewModelTests {
     }
 
     @Test func rowsRepeatNothingShownElsewhere() async throws {
-        viewModel.addFiles([try makeFile("a.srt")])
+        await viewModel.addFiles([try makeFile("a.srt")]).value
         try await waitUntil { self.viewModel.selectedJob != nil }
         #expect(viewModel.rows.map(\.shortStatus) == [""])
 
@@ -59,7 +60,7 @@ final class JobQueueViewModelTests {
 
     @Test func noModelsStillOpensSubtitleFiles() async throws {
         let subtitle = try makeFile("a.srt")
-        viewModel.addFiles([subtitle, try makeFile("b.wav")])
+        await viewModel.addFiles([subtitle, try makeFile("b.wav")]).value
         #expect(viewModel.isMissingModels)
         try await waitUntil { self.viewModel.selectedJob?.sourceURL == subtitle }
         #expect(viewModel.jobs.map(\.sourceURL) == [subtitle])
@@ -68,7 +69,7 @@ final class JobQueueViewModelTests {
     @Test func filesWaitForModelSetupAndQueueOnceWhenTheLibraryReloads() async throws {
         let first = try makeFile("a.wav")
         let second = try makeFile("b.wav")
-        viewModel.addFiles([first, second])
+        await viewModel.addFiles([first, second]).value
         #expect(viewModel.isMissingModels)
         #expect(viewModel.pendingMediaURLs == [first, second])
         viewModel.resolveMissingModels(setUp: true)
@@ -88,14 +89,14 @@ final class JobQueueViewModelTests {
 
     @Test func cancellingModelSetupDiscardsWaitingMedia() async throws {
         let discarded = try makeFile("discarded.wav")
-        viewModel.addFiles([discarded])
+        await viewModel.addFiles([discarded]).value
         viewModel.resolveMissingModels(setUp: false)
         #expect(!viewModel.isMissingModels)
         #expect(viewModel.pendingMediaURLs.isEmpty)
         try installTestModel()
         library.reload()
         let kept = try makeFile("kept.wav")
-        viewModel.addFiles([kept])
+        await viewModel.addFiles([kept]).value
         try await waitUntil { !self.viewModel.jobs.isEmpty }
         #expect(viewModel.jobs.map(\.sourceURL) == [kept])
     }
@@ -103,9 +104,9 @@ final class JobQueueViewModelTests {
     @Test func cancellingLaterModelSetupKeepsPreviouslyConfirmedMedia() async throws {
         let confirmed = try makeFile("confirmed.wav")
         let discarded = try makeFile("discarded.wav")
-        viewModel.addFiles([confirmed])
+        await viewModel.addFiles([confirmed]).value
         viewModel.resolveMissingModels(setUp: true)
-        viewModel.addFiles([discarded])
+        await viewModel.addFiles([discarded]).value
         #expect(viewModel.isMissingModels)
 
         viewModel.resolveMissingModels(setUp: false)
@@ -129,7 +130,7 @@ final class JobQueueViewModelTests {
         let first = try makeFile("a.srt")
         let second = try makeFile("b.srt")
         viewModel.addFiles([try makeFile("a.wav")])
-        viewModel.addFiles([try makeFile("b.wav")])
+        await viewModel.addFiles([try makeFile("b.wav")]).value
         #expect(viewModel.pendingSubtitleChoice?.mediaWithSubtitles.first?.subtitleURL == first)
         viewModel.resolveSubtitleChoice(.cancel)
         #expect(viewModel.pendingSubtitleChoice?.mediaWithSubtitles.first?.subtitleURL == second)
@@ -138,9 +139,21 @@ final class JobQueueViewModelTests {
         #expect(viewModel.pendingSubtitleChoice == nil)
     }
 
+    @Test func cancellingOneDropPreservesTheOrderOfOtherBatches() async throws {
+        let first = try (1...20).map { try makeFile("file\($0).wav") }
+        let discarded = try makeFile("discarded.wav")
+        let last = try makeFile("last.wav")
+        viewModel.addFiles(first)
+        let cancelled = viewModel.addFiles([discarded])
+        cancelled.cancel()
+        await viewModel.addFiles([last]).value
+        #expect(viewModel.pendingMediaURLs == first + [last])
+        #expect(!viewModel.foundNothingToAdd)
+    }
+
     @Test func editsSurviveImmediateReselectionAndSaveAllAndFailedSavesStayDirty() async throws {
         let file = try makeFile("a.srt")
-        viewModel.addFiles([file])
+        await viewModel.addFiles([file]).value
         try await waitUntil { self.viewModel.selectedJob != nil }
         let job = try #require(viewModel.selectedJob)
         var lines = job.segments
@@ -177,8 +190,8 @@ final class JobQueueViewModelTests {
         }
     }
 
-    @Test func addingOnlyUnsupportedFilesSaysSo() throws {
-        viewModel.addFiles([try makeFile("notes.txt")])
+    @Test func addingOnlyUnsupportedFilesSaysSo() async throws {
+        await viewModel.addFiles([try makeFile("notes.txt")]).value
         #expect(viewModel.foundNothingToAdd)
         #expect(viewModel.jobs.isEmpty)
         viewModel.dismissNothingToAdd()
@@ -187,13 +200,78 @@ final class JobQueueViewModelTests {
 
     @Test func addingAnOpenSubtitleFileAgainShowsIt() async throws {
         let file = try makeFile("a.srt")
-        viewModel.addFiles([file])
+        await viewModel.addFiles([file]).value
         try await waitUntil { self.viewModel.selectedJob != nil }
         let opened = viewModel.selectedJobID
         viewModel.select(jobID: nil)
-        viewModel.addFiles([file])
+        await viewModel.addFiles([file]).value
         try await waitUntil { self.viewModel.selectedJobID == opened }
         #expect(viewModel.jobs.count == 1)
+    }
+
+    @Test func retryDoesNotSendDeletedEditorTextFromDisk() async throws {
+        let url = try makeFile("redacted.srt")
+        let editorID = try #require(await queue.openSubtitles([(url, nil)]).first)
+        let translationID = try #require(await queue.addSubtitleTranslations([(url, nil)]).first)
+        await queue.cancel(translationID)
+        try await waitUntil { self.viewModel.canRetry(jobID: translationID) }
+        viewModel.updateSubtitles(of: editorID, to: [])
+        #expect(!viewModel.canRetry(jobID: translationID))
+        viewModel.retry(jobID: translationID)
+        #expect(viewModel.jobs.last?.id == translationID)
+        #expect(viewModel.jobs.last?.status == .cancelled)
+        #expect(viewModel.unsavedJobIDs == [editorID])
+        #expect(try SubtitleParser.parse(fileAt: url).map(\.text) == ["original"])
+    }
+
+    private nonisolated struct EchoChat: StructuredChatCompleting {
+        func completeJSON(
+            model: String, messages: [ChatMessage], schemaName: String, schema: [String: any Sendable],
+            temperature: Double, onDelta: (String?) -> Void
+        ) async throws -> Data {
+            #expect(model == "chosen-model")
+            // The prompt's lines already carry the id and text of every input.
+            let request = try #require(messages.last)
+            return Data(request.content.utf8)
+        }
+    }
+
+    @Test func translatingMatchingSubtitlesHonorsEachEditorSnapshotAndCurrentSettings() async throws {
+        let endpoint = try #require(URL(string: "https://example.invalid/v1"))
+        let serviceQueue = JobQueue(makeChatClient: { url, _ in
+            #expect(url == endpoint)
+            return EchoChat()
+        })
+        let settings = SettingsStore(userDefaults: defaults)
+        let model = JobQueueViewModel(
+            queue: serviceQueue, settingsStore: settings, apiKeyStore: Keys(), library: ModelLibrary(settingsStore: settings)
+        )
+        let names = ["deleted", "unopened", "first", "second", "last"]
+        let files = try names.map { try makeFile("\($0).srt") }
+        let media = try names.map { try makeFile("\($0).wav") }
+        let ids = await serviceQueue.openSubtitles([(files[0], nil), (files[2], nil), (files[3], nil)])
+        try #require(ids.count == 3)
+        try await waitUntil { model.jobs.count == ids.count }
+        await model.addFiles(media).value
+        try #require(model.pendingSubtitleChoice?.mediaWithSubtitles.count == files.count)
+        model.updateSubtitles(of: ids[0], to: [])
+        for (id, text) in [(ids[1], "one"), (ids[2], "two")] {
+            model.updateSubtitles(of: id, to: [.init(start: .zero, end: AudioTime(seconds: 1), text: text)])
+        }
+        settings.update {
+            $0.llm.isEnabled = true
+            $0.llm.model = "chosen-model"
+            $0.llm.baseURL = endpoint
+            $0.llm.targetLanguage = "English"
+            $0.formats = [.srt]
+        }
+        model.resolveSubtitleChoice(.translateSubtitles)
+        try await waitUntil { !model.isRunning && model.jobs.last?.sourceURL == files.last && model.jobs.last?.status.isFinished == true }
+        let translations = model.jobs.filter { $0.kind == .subtitleTranslation }
+        #expect(translations.map(\.sourceURL) == Array(files.dropFirst()))
+        #expect(translations.map(\.mediaURL) == media.dropFirst().map(Optional.some))
+        #expect(translations.flatMap(\.segments).map(\.text) == ["original", "one", "two", "original"])
+        #expect(model.unsavedJobIDs == Set(ids))
     }
 
     @Test func aFileThatCouldNotBeReadOpensOnRetry() async throws {
@@ -214,7 +292,7 @@ final class JobQueueViewModelTests {
     @Test func answersForAFileNoLongerShownReachItsLinesButNotEditedOnes() async throws {
         let file = folder.appendingPathComponent("a.srt")
         try "1\n00:00:00,000 --> 00:00:01,000\none\n\n2\n00:00:01,000 --> 00:00:02,000\ntwo\n".write(to: file, atomically: true, encoding: .utf8)
-        viewModel.addFiles([file])
+        await viewModel.addFiles([file]).value
         try await waitUntil { self.viewModel.selectedJob != nil }
         let job = try #require(viewModel.selectedJob)
         let sent = job.segments

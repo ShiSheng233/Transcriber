@@ -26,6 +26,7 @@ struct JobInspectorContent: Equatable {
         facts = Self.facts(of: job, selectedModelID: selectedModelID)
         nextStep = switch job.status {
         case .queued: isQueueRunning ? .cancel : .start
+        case .exporting: nil  // An in-progress file commit must finish or roll back.
         case .failed: nil  // the banner over the subtitles offers it
         case .cancelled:
             if !job.pendingOutputURLs.isEmpty { .save } else { canRetry ? .retry : nil }

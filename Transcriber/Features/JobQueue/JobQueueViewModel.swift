@@ -41,6 +41,8 @@ final class JobQueueViewModel {
     /// choose between translating those subtitles and transcribing again.
     private(set) var pendingSubtitleChoice: FileIntake?
     @ObservationIgnored private var waitingChoices: [FileIntake] = []
+    @ObservationIgnored private var lastIntake: Task<Void, Never>?
+    @ObservationIgnored private var activeScan: Task<FileIntake, Never>?
     /// Files were added but none is audio, video or subtitles the app reads.
     private(set) var foundNothingToAdd = false
     /// A job to show as soon as the queue's snapshot lists it.
@@ -78,6 +80,8 @@ final class JobQueueViewModel {
 
     isolated deinit {
         snapshotTask?.cancel()
+        lastIntake?.cancel()
+        activeScan?.cancel()
     }
 
     var selectedJob: Job? {
@@ -132,17 +136,35 @@ final class JobQueueViewModel {
     /// files to translate, also from inside folders. Media files that already
     /// have subtitles wait in `pendingSubtitleChoice` for the user. With no
     /// speech model installed, media waits while the user sets one up.
-    func addFiles(_ urls: [URL]) {
-        let intake = FileIntake(urls)
-        if intake.isEmpty {
-            foundNothingToAdd = !urls.isEmpty
-        } else if intake.mediaWithSubtitles.isEmpty {
-            enqueue(intake)
-        } else if pendingSubtitleChoice != nil {
-            waitingChoices.append(intake)
-        } else {
-            pendingSubtitleChoice = intake
+    @discardableResult
+    func addFiles(_ urls: [URL]) -> Task<Void, Never> {
+        // Finder can deliver several open events in quick succession. A small
+        // second drop must not get its prompt ahead of a large first one.
+        let previous = lastIntake
+        let task = Task { [weak self] in
+            await previous?.value
+            guard self != nil, !Task.isCancelled else { return }
+            let scan = Task.detached(priority: .userInitiated) { FileIntake(urls) }
+            self?.activeScan = scan
+            let intake = await withTaskCancellationHandler {
+                await scan.value
+            } onCancel: {
+                scan.cancel()
+            }
+            self?.activeScan = nil
+            guard let self, !Task.isCancelled else { return }
+            if intake.isEmpty {
+                foundNothingToAdd = !urls.isEmpty
+            } else if intake.mediaWithSubtitles.isEmpty {
+                enqueue(intake)
+            } else if pendingSubtitleChoice != nil {
+                waitingChoices.append(intake)
+            } else {
+                pendingSubtitleChoice = intake
+            }
         }
+        lastIntake = task
+        return task
     }
 
     func resolveSubtitleChoice(_ choice: SubtitleChoice) {
@@ -155,10 +177,7 @@ final class JobQueueViewModel {
         case .editSubtitles:
             intake.subtitleFiles += subtitles.map { FileIntake.SubtitleFile(subtitleURL: $0.subtitleURL, mediaURL: $0.mediaURL) }
         case .translateSubtitles:
-            Task {
-                await queue.addSubtitleTranslations(subtitles)
-                startQueue()
-            }
+            translateMatchingSubtitles(subtitles)
         case .transcribe:
             intake.mediaToTranscribe += intake.mediaWithSubtitles.map(\.mediaURL)
         case .cancel:
@@ -166,6 +185,43 @@ final class JobQueueViewModel {
         }
         intake.mediaWithSubtitles = []
         enqueue(intake)
+    }
+
+    private typealias SubtitleInput = (subtitleURL: URL, mediaURL: URL?)
+    private typealias TranslationBatch = (files: [SubtitleInput], lines: [TimedText]?)
+
+    private func translateMatchingSubtitles(_ files: [SubtitleInput]) {
+        // Take editor snapshots at the time of the choice. An empty snapshot
+        // means the user deleted everything, so never fall back to that file.
+        var editors: [URL: [TimedText]] = [:]
+        for job in jobs where job.kind == .subtitleEditing && job.status == .completed {
+            editors[job.sourceURL.standardizedFileURL] = job.segments
+        }
+        var batches: [TranslationBatch] = []
+        for file in files {
+            if let lines = editors[file.subtitleURL.standardizedFileURL] {
+                if !lines.isEmpty { batches.append(([file], lines)) }
+            } else if let last = batches.indices.last, batches[last].lines == nil {
+                batches[last].files.append(file)
+            } else {
+                batches.append(([file], nil))
+            }
+        }
+        guard !batches.isEmpty else { return }
+        let configuration = settingsStore.settings.queueConfiguration(apiKeys: apiKeyStore)
+        Task { [queue] in
+            await Self.submitTranslations(batches, configuration: configuration, to: queue)
+        }
+    }
+
+    // Submit the entire choice in one queue turn so Stop cannot fall between
+    // files. Only adjacent inputs read from disk may share a batch.
+    private static func submitTranslations(
+        _ batches: [TranslationBatch], configuration: JobQueue.Configuration, to queue: isolated JobQueue
+    ) {
+        for batch in batches {
+            queue.addSubtitleTranslations(batch.files, lines: batch.lines, startWith: configuration)
+        }
     }
 
     private func enqueue(_ intake: FileIntake) {
@@ -200,7 +256,10 @@ final class JobQueueViewModel {
         guard let model = library.selectedModel, !confirmedPendingMedia.isEmpty else { return }
         let media = confirmedPendingMedia
         confirmedPendingMedia = []
-        Task { await queue.add(media, model: model) }
+        Task {
+            let configuration = await queue.isRunning ? settingsStore.settings.queueConfiguration(apiKeys: apiKeyStore) : nil
+            await queue.add(media, model: model, ifRunning: configuration)
+        }
     }
 
     /// The editor changed a job's subtitles; they are written on Save.
@@ -393,9 +452,9 @@ final class JobQueueViewModel {
             case .translate:
                 // An empty editor must never send deleted text from the disk copy.
                 guard !lines.isEmpty else { return }
-                if let created = await queue.addSubtitleTranslations([file], lines: lines).first {
+                let configuration = settingsStore.settings.queueConfiguration(apiKeys: apiKeyStore)
+                if let created = await queue.addSubtitleTranslations([file], lines: lines, startWith: configuration).first {
                     selectOnceListed(created)
-                    startQueue()
                 }
             }
         }
@@ -405,6 +464,13 @@ final class JobQueueViewModel {
         if case .failed = job.status { true } else { false }
     }
 
+    private func editorLines(for job: Job) -> [TimedText]? {
+        jobs.first {
+            $0.kind == .subtitleEditing && $0.status == .completed &&
+                $0.sourceURL.standardizedFileURL == job.sourceURL.standardizedFileURL
+        }?.segments
+    }
+
     /// A failed or cancelled job that can run again. One whose subtitles are
     /// made but could not be written is saved again instead.
     func canRetry(jobID: UUID) -> Bool {
@@ -412,6 +478,7 @@ final class JobQueueViewModel {
               job.pendingOutputURLs.isEmpty else {
             return false
         }
+        if job.kind == .subtitleTranslation { return editorLines(for: job)?.isEmpty != true }
         guard let model = job.model else { return true }
         return modelChange(for: jobID) != nil && models.contains { $0.id == model.id }
     }
@@ -425,16 +492,17 @@ final class JobQueueViewModel {
             return
         }
         let file = (subtitleURL: job.sourceURL, mediaURL: job.mediaURL)
-        let editedLines = jobs.first { $0.kind == .subtitleEditing && $0.sourceURL == job.sourceURL && $0.status == .completed }?.segments
         Task {
-            await queue.remove(jobID)
             if job.kind == .subtitleEditing {
+                await queue.remove(jobID)
                 if let opened = await queue.openSubtitles([file]).first {
                     selectOnceListed(opened)
                 }
-            } else if let created = await queue.addSubtitleTranslations([file], lines: editedLines ?? job.linesBeforeLanguageModel).first {
-                selectOnceListed(created)
-                startQueue()
+            } else {
+                let configuration = settingsStore.settings.queueConfiguration(apiKeys: apiKeyStore)
+                if let created = await queue.retryTranslation(jobID, editedLines: editorLines(for: job), configuration: configuration) {
+                    selectOnceListed(created)
+                }
             }
         }
     }
@@ -508,8 +576,10 @@ final class JobQueueViewModel {
             return
         }
         Task {
-            await queue.changeModel(of: jobID, to: model)
-            if change == .transcribeAgain { startQueue() }
+            let running = await queue.isRunning
+            let configuration = change == .transcribeAgain || running
+                ? settingsStore.settings.queueConfiguration(apiKeys: apiKeyStore) : nil
+            await queue.changeModel(of: jobID, to: model, configuration: configuration)
         }
     }
 
@@ -589,7 +659,7 @@ final class JobQueueViewModel {
             shortStatus: isReported ? "" : shortStatus(for: job),
             outcome: outcome(of: job),
             isRunning: isInProgress(job),
-            canCancel: !job.status.isFinished,
+            canCancel: !job.status.isFinished && job.status != .exporting,
             sourceURL: job.sourceURL,
             outputURLs: job.outputURLs
         )

@@ -15,6 +15,8 @@ struct JobInspectorContentTests {
         #expect(nextStep(job, isQueueRunning: true) == .cancel)
         job.status = .refining(completedBatches: 1, totalBatches: 3)
         #expect(nextStep(job) == .cancel)
+        job.status = .exporting
+        #expect(nextStep(job) == nil)
         job.status = .failed(message: "no key")
         #expect(nextStep(job) == nil)
         job.status = .cancelled
