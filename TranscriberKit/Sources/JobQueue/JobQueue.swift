@@ -7,7 +7,7 @@ import TranscriberCore
 import TranscriptionPipeline
 import WhisperCpp
 
-/// Runs jobs one at a time (each one already uses the GPU fully) and
+/// Runs a group of recognitions and one language-model job independently and
 /// publishes a snapshot of all jobs after every change.
 public actor JobQueue {
     public struct Configuration: Sendable {
@@ -71,26 +71,54 @@ public actor JobQueue {
     /// transcription decodes anyway, so the editor need not decode it again.
     private let waveformCache: WaveformCache?
     private var jobs: [Job] = []
+    private var openingSubtitles = Set<URL>()
     private var runningTask: Task<Void, Never>?
+    private var runConfiguration: Configuration?
+    /// A single Translate or Try Again command must not also authorize the
+    /// selected provider to receive files that were already waiting.
+    private var deferredJobIDs = Set<UUID>()
+    /// Jobs added during a run can have a different LLM endpoint, key and output directory.
+    private var addedConfigurations: [UUID: Configuration] = [:]
     private var restartConfiguration: Configuration?
     private var isShuttingDown = false
-    private var editorRecognitions: [UUID: Task<[TimedText], Error>] = [:]
-    /// The stage each started job is in (recognition, or waiting for or in
-    /// the language model step), so one job can be cancelled alone.
+    private let requestSlots = PipelineSlots(count: SubtitleRefiner.Configuration.defaultConcurrentSceneCount)
+    private struct EditorRequest {
+        let jobID: UUID
+        let cancel: @Sendable () -> Void
+        let wait: @Sendable () async -> Void
+    }
+    private var editorRequests: [UUID: EditorRequest] = [:]
+    /// Only active stages have tasks. Waiting work stays in the job list.
     private var jobTasks: [UUID: Task<Void, Never>] = [:]
+    private struct ActiveRecognition {
+        let model: RecognitionModel
+        let engine: EngineSettings
+        var start: ContinuousClock.Instant?
+        var duration: AudioTime?
+    }
+    private var activeRecognitions: [UUID: ActiveRecognition] = [:]
+    private var queueHoldsRecognition = false
     private var languageModelJobID: UUID?
-    private var waitingSteps: [(job: Job, step: LanguageModelStep, configuration: Configuration)] = []
-    private var waitingSubtitleIDs = Set<UUID>()
+    /// The input to restore on Stop while the recognized text waits for the LLM.
+    private var readyToRefine: [UUID: Job] = [:]
+    private var recognized: [UUID: RecognizedAudio] = [:]
+    private let subtitleWrites = DispatchQueue(label: "Transcriber.SubtitleWrites", qos: .utility)
+    private var savingJobs: [UUID: Task<[URL], Error>] = [:]
     /// One queued file's audio can be decoded while the previous file is recognized.
-    private var prefetchedAudio: (jobID: UUID, task: Task<PrefetchedAudio?, Never>)?
+    private struct AudioPrefetchSlot {
+        let jobID: UUID
+        let task: Task<PrefetchedAudio?, Never>
+        var ready = false
+    }
+    private var prefetchedAudio: AudioPrefetchSlot?
     /// When each running job started, for the "done in" figure.
     private var jobStarts: [UUID: ContinuousClock.Instant] = [:]
     /// The idle queue waiting for a language model step to end or a job to arrive.
     private var driverWakeUp: CheckedContinuation<Void, Never>?
     /// Set by `stop()`: interrupted jobs go back to the queue.
     private var isStopping = false
-    /// One recognition at a time, the queue's or a re-transcription's: each
-    /// already uses the GPU fully.
+    private var stopGeneration = 0
+    /// The queue and editor never replace the model underneath one another.
     private var isRecognizing = false
     private var recognitionWaiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
     private var observers: [UUID: @Sendable (State) -> Void] = [:]
@@ -99,9 +127,6 @@ public actor JobQueue {
     private static let logCapacity = 5_000
     private var logEntries: [LogEntry] = []
     private var logObservers: [UUID: AsyncStream<LogEntry>.Continuation] = [:]
-    /// When the running job's transcription started, for the speed figure.
-    private var transcriptionStart: ContinuousClock.Instant?
-    private var audioDuration: AudioTime?
 
     public init(
         engine: TranscriptionEngine = TranscriptionEngine(),
@@ -166,10 +191,12 @@ public actor JobQueue {
         return stream
     }
 
-    public func add(_ sourceURLs: [URL], model: RecognitionModel) {
+    public func add(_ sourceURLs: [URL], model: RecognitionModel, ifRunning configuration: Configuration? = nil) {
+        guard !isShuttingDown else { return }
         var known = Set(jobs.filter { !$0.status.isFinished }.map { $0.sourceURL.standardizedFileURL })
         let newJobs = sourceURLs.filter { known.insert($0.standardizedFileURL).inserted }.map { Job(sourceURL: $0, model: model) }
         jobs += newJobs
+        configureNewJobs(newJobs, ifRunning: configuration)
         publish()
         wakeDriver()
         for job in newJobs {
@@ -178,25 +205,46 @@ public actor JobQueue {
         refreshAudioPrefetch()
     }
 
+    /// Idle jobs use the settings at Start. An addition to a running queue
+    /// must not silently send a new file to an earlier run's provider.
+    private func configureNewJobs(_ additions: [Job], ifRunning configuration: Configuration?) {
+        guard var localOnly = runConfiguration else { return }
+        localOnly.llm = nil
+        for job in additions { addedConfigurations[job.id] = configuration ?? localOnly }
+    }
+
     public var isRunning: Bool {
         runningTask != nil
     }
 
     /// Opens subtitle files for editing; they are ready at once. A file that
     /// cannot be read shows up as a failed job with the reason.
-    public func openSubtitles(_ files: [(subtitleURL: URL, mediaURL: URL?)]) -> [UUID] {
+    public func openSubtitles(_ files: [(subtitleURL: URL, mediaURL: URL?)]) async -> [UUID] {
         var open = Set(jobs.filter { $0.kind == .subtitleEditing }.map { $0.sourceURL.standardizedFileURL })
+        open.formUnion(openingSubtitles)
+        let pending = files.filter { open.insert($0.subtitleURL.standardizedFileURL).inserted }
+        let paths = pending.map { $0.subtitleURL.standardizedFileURL }
+        // Reserve before the first read, including against another open event.
+        openingSubtitles.formUnion(paths)
+        defer { openingSubtitles.subtract(paths) }
         var opened: [UUID] = []
-        for file in files where open.insert(file.subtitleURL.standardizedFileURL).inserted {
+        for file in pending {
             var job: Job
             do {
-                job = Job(editing: file.subtitleURL, mediaURL: file.mediaURL, lines: try SubtitleParser.parse(fileAt: file.subtitleURL))
-                log(.info, job.id, "\(file.subtitleURL.lastPathComponent): opened, \(job.segments.count) subtitles")
+                let lines = try await MediaRead.run { _ in try SubtitleParser.parse(fileAt: file.subtitleURL) }
+                job = Job(editing: file.subtitleURL, mediaURL: file.mediaURL, lines: lines)
+            } catch is CancellationError {
+                break
             } catch {
                 job = Job(editing: file.subtitleURL, mediaURL: file.mediaURL, lines: [])
                 job.status = .failed(message: error.localizedDescription)
                 job.outputURLs = []
-                log(.error, job.id, "\(file.subtitleURL.lastPathComponent): \(error.localizedDescription)")
+            }
+            guard !isShuttingDown, !Task.isCancelled else { break }
+            if case .failed(let message) = job.status {
+                log(.error, job.id, "\(file.subtitleURL.lastPathComponent): \(message)")
+            } else {
+                log(.info, job.id, "\(file.subtitleURL.lastPathComponent): opened, \(job.segments.count) subtitles")
             }
             jobs.append(job)
             opened.append(job.id)
@@ -207,20 +255,41 @@ public actor JobQueue {
 
     /// Queues subtitle files for translation by the language model; `mediaURL`
     /// is what the preview plays, if a media file sits next to the subtitles.
-    /// With `lines`, those are translated instead of the file's contents.
+    /// Only nil reads from disk. An explicitly empty editor has nothing to send.
+    /// With a configuration, enqueue and start in the same actor turn.
     @discardableResult
-    public func addSubtitleTranslations(_ files: [(subtitleURL: URL, mediaURL: URL?)], lines: [TimedText] = []) -> [UUID] {
+    public func addSubtitleTranslations(
+        _ files: [(subtitleURL: URL, mediaURL: URL?)], lines: [TimedText]? = nil,
+        startWith configuration: Configuration? = nil
+    ) -> [UUID] {
+        guard lines?.isEmpty != true, !isShuttingDown else { return [] }
         var known = Set(jobs.filter { !$0.status.isFinished && $0.kind == .subtitleTranslation }.map { $0.sourceURL.standardizedFileURL })
         let newJobs = files.filter { known.insert($0.subtitleURL.standardizedFileURL).inserted }.map {
-            Job(subtitlesAt: $0.subtitleURL, mediaURL: $0.mediaURL, lines: lines)
+            Job(subtitlesAt: $0.subtitleURL, mediaURL: $0.mediaURL, lines: lines ?? [])
         }
+        guard !newJobs.isEmpty else { return [] }
         jobs += newJobs
+        configureNewJobs(newJobs, ifRunning: configuration)
+        if let configuration { startRequestedJobs(newJobs, configuration: configuration) }
         publish()
         wakeDriver()
         for job in newJobs {
             log(.detail, job.id, "\(job.sourceURL.lastPathComponent): queued for translation")
         }
         return newJobs.map(\.id)
+    }
+
+    /// Replace a failed translation only after its successor was accepted.
+    /// The new ID keeps late completion of a cancelled task isolated.
+    public func retryTranslation(_ jobID: UUID, editedLines: [TimedText]?, configuration: Configuration) -> UUID? {
+        guard let job = jobs.first(where: { $0.id == jobID }), job.kind == .subtitleTranslation,
+              job.status.isFinished, job.status != .completed, job.pendingOutputURLs.isEmpty else { return nil }
+        let fallback = job.linesBeforeLanguageModel.isEmpty ? nil : job.linesBeforeLanguageModel
+        guard let replacement = addSubtitleTranslations(
+            [(job.sourceURL, job.mediaURL)], lines: editedLines ?? fallback, startWith: configuration
+        ).first else { return nil }
+        removeListedJob(jobID)
+        return replacement
     }
 
     /// The editor's version of a finished job's subtitles; `save` writes them.
@@ -236,7 +305,7 @@ public actor JobQueue {
     /// waiting or finished.
     public func canChangeModel(of jobID: UUID) -> Bool {
         guard let job = jobs.first(where: { $0.id == jobID }), job.model != nil, jobTasks[jobID] == nil,
-              job.pendingOutputURLs.isEmpty else {
+              job.pendingOutputURLs.isEmpty, savingJobs[jobID] == nil else {
             return false
         }
         return job.status == .queued || job.status.isFinished
@@ -244,16 +313,53 @@ public actor JobQueue {
 
     /// Transcribes the file with `model` instead: a waiting job switches, a
     /// finished one goes back to the queue and exports to new files.
-    public func changeModel(of jobID: UUID, to model: RecognitionModel) {
-        guard canChangeModel(of: jobID), let index = jobs.firstIndex(where: { $0.id == jobID }) else {
+    public func changeModel(of jobID: UUID, to model: RecognitionModel, configuration: Configuration? = nil) async {
+        // Cancel publishes immediately, before the old task unwinds. Never
+        // let that task restore its input over an immediate Try Again.
+        if let previous = jobTasks[jobID], jobs.first(where: { $0.id == jobID })?.status.isFinished == true {
+            let generation = stopGeneration
+            log(.detail, jobID, "Waiting to retry until the previous operation finishes")
+            await previous.value
+            guard generation == stopGeneration, !Task.isCancelled else { return }
+        }
+        guard !isShuttingDown, canChangeModel(of: jobID), let index = jobs.firstIndex(where: { $0.id == jobID }) else {
             return
         }
         let job = jobs[index]
         jobs[index] = Job(id: job.id, sourceURL: job.sourceURL, model: model)
+        recognized[jobID] = nil
+        configureNewJobs([job], ifRunning: configuration)
+        if job.status.isFinished, let configuration { startRequestedJobs([job], configuration: configuration) }
         publish()
         log(.detail, jobID, "\(job.sourceURL.lastPathComponent): queued with \(model.displayName)")
         wakeDriver()
         refreshAudioPrefetch()
+    }
+
+    /// Editor work is not part of Stop Queue, but removing its file or
+    /// quitting must cancel both a waiting GPU request and a running chat.
+    private func editorRequest<Value: Sendable>(
+        for jobID: UUID, work: @escaping @Sendable (isolated JobQueue) async throws -> Value
+    ) async throws -> Value {
+        guard !isShuttingDown, jobs.contains(where: { $0.id == jobID && $0.status == .completed }) else {
+            throw CancellationError()
+        }
+        try Task.checkCancellation()
+        let id = UUID()
+        let task = Task {
+            try Task.checkCancellation()
+            return try await work(self)
+        }
+        editorRequests[id] = EditorRequest(jobID: jobID, cancel: { task.cancel() }, wait: { _ = await task.result })
+        defer { editorRequests[id] = nil }
+        let result = try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        try Task.checkCancellation()
+        guard !isShuttingDown, !task.isCancelled else { throw CancellationError() }
+        return result
     }
 
     public struct Retranscription: Sendable {
@@ -299,19 +405,9 @@ public actor JobQueue {
             try Task.checkCancellation()
             guard let start = lines[range].map(\.start).min(), let end = lines[range].map(\.end).max() else { continue }
             log(.info, jobID, "Transcribing \(ActivityFormatting.clock(start.seconds))–\(ActivityFormatting.clock(end.seconds)) again with \(model.displayName)…")
-            let recognitionID = UUID()
-            let task = Task {
-                try await recognizeRange(from: start, to: end, of: mediaURL, with: model, for: jobID, configuration: configuration)
+            let segments = try await editorRequest(for: jobID) { queue in
+                try await queue.recognizeRange(from: start, to: end, of: mediaURL, with: model, for: jobID, configuration: configuration)
             }
-            editorRecognitions[recognitionID] = task
-            defer { editorRecognitions[recognitionID] = nil }
-            let segments = try await withTaskCancellationHandler {
-                try await task.value
-            } onCancel: {
-                task.cancel()
-            }
-            try Task.checkCancellation()
-            guard !isShuttingDown else { throw CancellationError() }
             updated += lines[cursor..<range.lowerBound]
             newLineIndices += updated.count..<(updated.count + segments.count)
             updated += segments
@@ -375,9 +471,11 @@ public actor JobQueue {
         }
         let chosen = Set(lineIndices.filter(lines.indices.contains)).sorted()
         log(.info, jobID, "Sending \(chosen.count) line(s) to \(llm.settings.model) again…")
-        let result = try await makeRefiner(for: llm).refine(
-            sources, job: refinerJob, glossary: llm.settings.glossaryEntries, lineIndices: chosen, reusesCachedReplies: false
-        )
+        let result = try await editorRequest(for: jobID) { [sources] queue in
+            try await queue.makeRefiner(for: llm).refine(
+                sources, job: refinerJob, glossary: llm.settings.glossaryEntries, lineIndices: chosen, reusesCachedReplies: false
+            )
+        }
         var updated = lines
         var corrections: [Int: String] = [:]
         for (index, text) in result.answeredLines where chosen.contains(index) {
@@ -443,9 +541,11 @@ public actor JobQueue {
             throw plan.skippedCount > 0 ? JobQueueError.noOriginalsToProofread : JobQueueError.nothingToProofread
         }
         log(.info, jobID, "Proofreading \(plan.lineIndices.count) line(s) with \(llm.settings.model)…")
-        let result = try await makeRefiner(for: llm).refine(
-            plan.segments, job: .proofreadJapanese, glossary: llm.settings.glossaryEntries, lineIndices: plan.lineIndices, reusesCachedReplies: false
-        )
+        let result = try await editorRequest(for: jobID) { queue in
+            try await queue.makeRefiner(for: llm).refine(
+                plan.segments, job: .proofreadJapanese, glossary: llm.settings.glossaryEntries, lineIndices: plan.lineIndices, reusesCachedReplies: false
+            )
+        }
         try Task.checkCancellation()
         let corrections = plan.corrections(from: result.answeredLines)
         var updated = lines
@@ -484,14 +584,27 @@ public actor JobQueue {
         var configuration = SubtitleRefiner.Configuration(model: llm.settings.model)
         configuration.marksHallucinations = marksHallucinations
         configuration.correctsSources = llm.settings.proofreadsTranscript
-        return SubtitleRefiner(client: makeChatClient(llm.settings.baseURL, llm.apiKey), configuration: configuration, cache: llmReplyCache)
+        let client = QueuedChatClient(base: makeChatClient(llm.settings.baseURL, llm.apiKey), slots: requestSlots)
+        return SubtitleRefiner(client: client, configuration: configuration, cache: llmReplyCache)
     }
 
     /// Writes a finished job's current subtitles over the files it produced.
-    public func saveSubtitles(of jobID: UUID) throws -> [URL] {
+    public func saveSubtitles(of jobID: UUID) async throws -> [URL] {
+        while let previous = savingJobs[jobID] { _ = await previous.result }
+        let task = Task {
+            defer { savingJobs[jobID] = nil }
+            return try await saveCurrentSubtitles(of: jobID)
+        }
+        savingJobs[jobID] = task
+        return try await task.value
+    }
+
+    private func saveCurrentSubtitles(of jobID: UUID) async throws -> [URL] {
         guard let job = jobs.first(where: { $0.id == jobID }) else { throw JobQueueError.nothingToSave }
-        if !job.pendingOutputURLs.isEmpty {
-            try SubtitleFileWriter.export(job.segments, originals: job.originalsToWrite(for: job.segments), to: job.pendingOutputURLs)
+        if case .failed = job.status, !job.pendingOutputURLs.isEmpty {
+            try await writeSubtitles {
+                try SubtitleFileWriter.export(job.segments, originals: job.originalsToWrite(for: job.segments), to: job.pendingOutputURLs)
+            }
             update(jobID) {
                 $0.outputURLs = job.pendingOutputURLs
                 $0.pendingOutputURLs = []
@@ -503,43 +616,72 @@ public actor JobQueue {
         guard job.status == .completed, !job.outputURLs.isEmpty else {
             throw JobQueueError.nothingToSave
         }
-        try SubtitleFileWriter.rewrite(job.segments, originals: job.originalsToWrite(for: job.segments), to: job.outputURLs)
+        try await writeSubtitles {
+            try SubtitleFileWriter.rewrite(job.segments, originals: job.originalsToWrite(for: job.segments), to: job.outputURLs)
+        }
         log(.info, jobID, "Saved \(job.outputURLs.map(\.lastPathComponent).joined(separator: ", "))")
         return job.outputURLs
     }
 
-    public func remove(_ jobID: UUID) {
+    /// Never abandon a write already handed to the worker. A pending
+    /// multi-format export must either complete or finish rolling back.
+    private func writeSubtitles(_ write: @escaping @Sendable () throws -> Void) async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            subtitleWrites.async { continuation.resume(with: Result { try write() }) }
+        }
+    }
+
+    public func remove(_ jobID: UUID) async {
+        // Once the write is committed to the worker its paths must stay reserved.
+        if jobs.first(where: { $0.id == jobID })?.status == .exporting {
+            await jobTasks[jobID]?.value
+        }
+        while let save = savingJobs[jobID] { _ = await save.result }
+        removeListedJob(jobID)
+    }
+
+    private func removeListedJob(_ jobID: UUID) {
+        for request in editorRequests.values where request.jobID == jobID { request.cancel() }
         jobTasks[jobID]?.cancel()
-        removeWaitingStep(jobID)
+        discardWaitingJob(jobID)
         jobs.removeAll { $0.id == jobID }
         publish()
+        wakeDriver()
         refreshAudioPrefetch()
     }
 
     public func removeFinished() {
         // A failed export still holds the only copy of the generated subtitles.
-        jobs.removeAll { $0.status.isFinished && $0.pendingOutputURLs.isEmpty }
+        let saving = Set(savingJobs.keys).union(editorRequests.values.map(\.jobID))
+        jobs.removeAll { $0.status.isFinished && $0.pendingOutputURLs.isEmpty && !saving.contains($0.id) }
         publish()
     }
 
     /// Cancels one job, in whichever stage it is; the queue goes on.
     public func cancel(_ jobID: UUID) {
-        guard let job = jobs.first(where: { $0.id == jobID }), !job.status.isFinished else { return }
+        guard let job = jobs.first(where: { $0.id == jobID }), !job.status.isFinished, job.status != .exporting else { return }
         jobTasks[jobID]?.cancel()
-        removeWaitingStep(jobID)
+        discardWaitingJob(jobID)
         update(jobID) {
             $0.status = .cancelled
+            $0.linesBeforeLanguageModel = Self.translationInput(of: job)
             $0.segments = []
-            $0.linesBeforeLanguageModel = []
             $0.writesOriginalLines = false
             $0.translationLanguage = nil
         }
+        wakeDriver()
         refreshAudioPrefetch()
     }
 
-    private func removeWaitingStep(_ jobID: UUID) {
-        waitingSteps.removeAll { $0.job.id == jobID }
-        waitingSubtitleIDs.remove(jobID)
+    private static func translationInput(of job: Job) -> [TimedText] {
+        guard job.kind == .subtitleTranslation else { return [] }
+        return job.linesBeforeLanguageModel.isEmpty ? job.segments : job.linesBeforeLanguageModel
+    }
+
+    private func discardWaitingJob(_ jobID: UUID) {
+        readyToRefine[jobID] = nil
+        recognized[jobID] = nil
+        addedConfigurations[jobID] = nil
         jobStarts[jobID] = nil
     }
 
@@ -550,14 +692,18 @@ public actor JobQueue {
             return
         }
         isStopping = true
+        stopGeneration += 1
         restartConfiguration = nil
-        for step in waitingSteps {
-            update(step.job.id) { $0 = step.job }
-            jobStarts[step.job.id] = nil
+        addedConfigurations.removeAll()
+        for index in jobs.indices {
+            if let input = readyToRefine[jobs[index].id] {
+                jobs[index] = input
+                jobStarts[input.id] = nil
+            }
         }
-        waitingSteps.removeAll()
-        waitingSubtitleIDs.removeAll()
-        for task in jobTasks.values {
+        if !readyToRefine.isEmpty { publish() }
+        readyToRefine.removeAll()
+        for (id, task) in jobTasks where jobs.first(where: { $0.id == id })?.status != .exporting {
             task.cancel()
         }
         prefetchedAudio?.task.cancel()
@@ -570,23 +716,45 @@ public actor JobQueue {
     public func shutDown() async {
         isShuttingDown = true
         stop()
-        for task in editorRecognitions.values { task.cancel() }
+        let requests = editorRequests.values
+        for request in requests { request.cancel() }
         await runningTask?.value
-        for task in editorRecognitions.values { _ = await task.result }
+        for request in requests { await request.wait() }
+        for task in savingJobs.values { _ = await task.result }
+        recognized.removeAll()
         await engine.unload()
     }
 
-    /// Processes queued jobs until none are left.
+    /// Explicit Start applies to the entire queue.
     public func start(configuration: Configuration) {
         guard !isShuttingDown else { return }
+        guard runningTask == nil || isStopping else { return }
+        deferredJobIDs.removeAll()
+        beginRun(configuration: configuration)
+    }
+
+    /// Snapshot earlier jobs only when launching a new run. Later additions
+    /// use their own settings and may join it. During Stop, include jobs whose
+    /// cancelled tasks have not yet restored their queued state.
+    private func startRequestedJobs(_ requested: [Job], configuration: Configuration) {
+        let ids = requested.map(\.id)
+        if runningTask != nil && (!isStopping || restartConfiguration != nil) {
+            // Preserve the current run or a pending explicit restart. Retrying
+            // a cancelled media job reuses its ID, which may have been deferred.
+            deferredJobIDs.subtract(ids)
+            return
+        }
+        deferredJobIDs = Set(jobs.lazy.filter { !$0.status.isFinished }.map(\.id)).subtracting(ids)
+        beginRun(configuration: configuration)
+    }
+
+    private func beginRun(configuration: Configuration) {
         if isStopping {
             restartConfiguration = configuration
             return
         }
-        guard runningTask == nil else {
-            return
-        }
         currentRun = RunSummary()
+        runConfiguration = configuration
         runningTask = Task { await processQueuedJobs(configuration: configuration) }
         publish()
     }
@@ -594,52 +762,80 @@ public actor JobQueue {
     /// Paths held by listed jobs. New exports also skip files already on disk,
     /// even after the job that created them leaves the queue.
     var reservedPaths: Set<String> {
-        Set(jobs.flatMap { [$0.sourceURL] + $0.outputURLs + $0.pendingOutputURLs }.map(SubtitleFileWriter.pathKey))
+        Set(reservedURLs.map(SubtitleFileWriter.pathKey))
     }
 
-    private var nextJob: Job? {
-        jobs.first { $0.status == .queued && jobTasks[$0.id] == nil && !waitingSubtitleIDs.contains($0.id) }
+    private var reservedURLs: [URL] {
+        jobs.flatMap { [$0.sourceURL] + $0.outputURLs + $0.pendingOutputURLs } + Array(openingSubtitles)
     }
 
-    /// Speech recognition runs one file at a time (it already uses the GPU
-    /// fully). A file's language model step is handed to its own lane, so the
-    /// next file is recognized meanwhile; those steps run one at a time, in
-    /// order. The model stays loaded while files wait and is freed once none do.
+    /// Check the filesystem off the actor, then claim all formats together
+    /// only if no other job changed the reservations during that read.
+    private func reserveExport(_ finished: FinishedSubtitles, for job: Job, output: OutputSettings) async throws -> [URL] {
+        while true {
+            let urls = reservedURLs
+            let destinations = try await MediaRead.run { _ in
+                SubtitleFileWriter.destinations(for: job.sourceURL, settings: output, nameSuffix: finished.nameSuffix,
+                                                reserved: Set(urls.map(SubtitleFileWriter.pathKey)))
+            }
+            try Task.checkCancellation()
+            guard urls == reservedURLs else { continue }
+            update(job.id) {
+                $0.status = .exporting
+                $0.segments = finished.segments
+                $0.pendingOutputURLs = destinations
+            }
+            return destinations
+        }
+    }
+
+    private var nextRecognition: Job? {
+        jobs.first { $0.status == .queued && $0.model != nil && !deferredJobIDs.contains($0.id) && jobTasks[$0.id] == nil }
+    }
+
+    /// FIFO among work the language model can actually run. A ready SRT
+    /// need not wait for an earlier media file to finish recognition.
+    private var nextLanguageJob: Job? {
+        jobs.first { job in
+            (readyToRefine[job.id] != nil || (job.kind == .subtitleTranslation && job.status == .queued))
+                && !deferredJobIDs.contains(job.id) && jobTasks[job.id] == nil
+        }
+    }
+
+    /// A second file can join a loaded Whisper pipeline. Its chunk budget
+    /// is shared by the two files. Never overtake a different model or an
+    /// editor already waiting for the recognition slot.
+    private func canStartRecognition(_ job: Job, engine: EngineSettings) -> Bool {
+        guard let (id, active) = activeRecognitions.first else { return true }
+        guard activeRecognitions.count == 1, queueHoldsRecognition, recognitionWaiters.isEmpty,
+              jobTasks[id]?.isCancelled == false, active.duration != nil,
+              prefetchedAudio?.jobID == job.id, prefetchedAudio?.ready == true,
+              engine.concurrentFileCount > 1, engine.concurrentChunkCount > 1,
+              active.engine == engine, active.model == job.model, case .whisper = active.model.decoding else { return false }
+        return true
+    }
+
+    /// Only the driver assigns work. An actor turn that frees a slot or adds
+    /// work wakes it, so neither lane needs to await a task in the other.
     private func processQueuedJobs(configuration: Configuration) async {
         while !Task.isCancelled {
-            if let job = nextJob {
-                switch job.kind {
-                case .transcription(let model):
-                    update(job.id) { $0.status = .loadingModel }
-                    let task = Task { await recognize(job, with: model, configuration: configuration) }
-                    jobTasks[job.id] = task
-                    refreshAudioPrefetch()
-                    await task.value
-                    // Model loading can fail before the job takes its audio.
-                    if prefetchedAudio?.jobID == job.id {
-                        prefetchedAudio?.task.cancel()
-                        prefetchedAudio = nil
-                    }
-                    if jobTasks[job.id] == task {
-                        jobTasks[job.id] = nil  // done, not handed to the language model lane
-                    }
-                case .subtitleTranslation:
-                    handToLanguageModel(job, step: .translateSubtitles, configuration: configuration)
-                case .subtitleEditing:
-                    update(job.id) { $0.status = .completed }  // ready since it was opened; never queued
+            if languageModelJobID == nil, let job = nextLanguageJob {
+                startLanguageStep(job, configuration: addedConfigurations[job.id] ?? configuration)
+            }
+            if let job = nextRecognition, let model = job.model {
+                let settings = addedConfigurations[job.id] ?? configuration
+                if canStartRecognition(job, engine: settings.engine) {
+                    startRecognition(job, model: model, configuration: settings)
                 }
-                continue
+                refreshAudioPrefetch()
+            } else if activeRecognitions.isEmpty {
+                await unloadModel()
+                // A wake-up during the actor hop to the engine has no waiter yet.
+                if Task.isCancelled || nextRecognition != nil || (languageModelJobID == nil && nextLanguageJob != nil) {
+                    continue
+                }
             }
-            // Gigabytes of weights and buffers: free them while no file waits.
-            // The next file loads the model again (memory-mapped, about half a second).
-            await unloadModel()
-            // A wake-up during the actor hop to the engine has no waiter yet.
-            if Task.isCancelled || nextJob != nil {
-                continue
-            }
-            guard !jobTasks.isEmpty else {
-                break
-            }
+            guard !jobTasks.isEmpty else { break }
             await waitForWork()
         }
         // Stopped: every job records how it ended before the queue is idle.
@@ -655,13 +851,37 @@ public actor JobQueue {
         if Task.isCancelled { await unloadModel() }
         if !isStopping { finishedRun = currentRun }
         currentRun = nil
+        runConfiguration = nil
         runningTask = nil
         isStopping = false
         if let restart = restartConfiguration {
             restartConfiguration = nil
-            start(configuration: restart)
+            beginRun(configuration: restart)
         } else {
+            deferredJobIDs.removeAll()
+            addedConfigurations.removeAll()
             publish()
+        }
+    }
+
+    private func startRecognition(_ job: Job, model: RecognitionModel, configuration: Configuration) {
+        activeRecognitions[job.id] = ActiveRecognition(model: model, engine: configuration.engine)
+        update(job.id) { $0.status = .loadingModel }
+        jobTasks[job.id] = Task {
+            await recognize(job, with: model, configuration: configuration)
+            // A load failure may leave this job's prefetch unclaimed.
+            if prefetchedAudio?.jobID == job.id {
+                prefetchedAudio?.task.cancel()
+                prefetchedAudio = nil
+            }
+            if readyToRefine[job.id] == nil { addedConfigurations[job.id] = nil }
+            jobTasks[job.id] = nil
+            activeRecognitions[job.id] = nil
+            if activeRecognitions.isEmpty && queueHoldsRecognition {
+                queueHoldsRecognition = false
+                endRecognition()
+            }
+            wakeDriver()
         }
     }
 
@@ -693,7 +913,10 @@ public actor JobQueue {
         }
         let id = UUID()
         return await withTaskCancellationHandler {
-            await withCheckedContinuation { recognitionWaiters.append((id, $0)) }
+            await withCheckedContinuation {
+                recognitionWaiters.append((id, $0))
+                refreshAudioPrefetch()
+            }
         } onCancel: {
             Task { await self.cancelWaiter(id) }
         }
@@ -702,6 +925,7 @@ public actor JobQueue {
     private func cancelWaiter(_ id: UUID) {
         guard let index = recognitionWaiters.firstIndex(where: { $0.id == id }) else { return }
         recognitionWaiters.remove(at: index).continuation.resume(returning: false)
+        wakeDriver()
     }
 
     /// `retranscribe`'s recognition, in turn with the queue's.
@@ -716,7 +940,7 @@ public actor JobQueue {
         guard await beginRecognition() else { throw CancellationError() }
         defer {
             endRecognition()
-            if runningTask == nil || nextJob == nil {
+            if runningTask == nil || nextRecognition == nil {
                 // A queue waiting only on the language model no longer needs the weights.
                 Task { await unloadModel() }
             }
@@ -737,58 +961,71 @@ public actor JobQueue {
 
     private struct PrefetchedAudio: Sendable {
         let audio: AudioPrefetch
-        let version: FileVersion
+        let version: MediaFileVersion
     }
 
-    private struct FileVersion: Equatable, Sendable {
-        let size: Int
-        let modified: Date
-        let fileNumber: Int
+    /// Keep only the finished ASR result while its LLM step is outstanding.
+    /// Never keep an API key or raw audio in a checkpoint. Changing the model
+    /// explicitly discards it, even if the user chose the same one again.
+    private struct RecognizedAudio: Sendable {
+        let version: MediaFileVersion
+        let engine: EngineSettings
+        let filter: SubtitleFilterSettings
+        let enhanceAudioForVAD: Bool
+        let qwenContext: String
+        let segments: [TimedText]
+        let speechSpans: [SpeechSpan]
 
-        init?(of url: URL) {
-            guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-                  attributes[.type] as? FileAttributeType == .typeRegular,
-                  let size = attributes[.size] as? Int,
-                  let modified = attributes[.modificationDate] as? Date,
-                  let fileNumber = attributes[.systemFileNumber] as? Int else { return nil }
-            self.size = size
-            self.modified = modified
-            self.fileNumber = fileNumber
+        func matches(_ configuration: Configuration, model: RecognitionModel) -> Bool {
+            configuration.engine == engine && configuration.filter == filter &&
+                configuration.enhanceAudioForVAD == enhanceAudioForVAD &&
+                configuration.recognitionOptions(for: model).qwenContext == qwenContext
         }
     }
 
-    /// Keep one slot for the earliest waiting transcription, including files
-    /// added while the driver is loading a model or waiting on the LLM lane.
+    /// Do not race the current decode or readback of a spooled file. Start
+    /// once its samples are available, or while waiting for the editor's GPU slot.
     private func refreshAudioPrefetch() {
         guard runningTask?.isCancelled == false else { return }
-        let next = jobs.first { $0.status == .queued && $0.model != nil && jobTasks[$0.id] == nil }
+        let next = nextRecognition
         if let current = prefetchedAudio {
             // A starting job retains its audio until its pipeline is ready.
             if current.jobID == next?.id || jobTasks[current.jobID]?.isCancelled == false { return }
             current.task.cancel()
             prefetchedAudio = nil
         }
-        guard let next else { return }
+        guard let next, recognized[next.id] == nil, activeRecognitions.count == 1,
+              let active = activeRecognitions.values.first,
+              active.duration != nil || (!queueHoldsRecognition && !recognitionWaiters.isEmpty) else { return }
         let url = next.sourceURL
         let id = next.id
         log(.detail, id, "\(url.lastPathComponent): prefetching audio…")
-        prefetchedAudio = (id, Task.detached(priority: .utility) { [weak self] in
-            let result: PrefetchedAudio? = try? await MediaRead.run { read in
-                guard let version = FileVersion(of: url),
+        prefetchedAudio = AudioPrefetchSlot(jobID: id, task: Task.detached(priority: .utility) { [weak self] in
+            let result: PrefetchedAudio? = try? await MediaRead.run(for: url, priority: .prefetch) { read in
+                guard let version = MediaFileVersion(of: url),
                       let audio = try MediaDecoder().prefetchAudio(at: url, read: read) else { return nil }
                 return PrefetchedAudio(audio: audio, version: version)
             }
             guard !Task.isCancelled else { return nil }
-            let message = result == nil ? "audio prefetch unavailable" : "prefetched audio ready"
-            await self?.log(.detail, id, "\(url.lastPathComponent): \(message)")
+            await self?.finishAudioPrefetch(jobID: id, url: url, ready: result != nil)
             return result
         })
+    }
+
+    /// Only an actual prefetch hit can fill the optional second file slot.
+    /// Over-budget or unreadable media get a normal single-file decode later.
+    private func finishAudioPrefetch(jobID: UUID, url: URL, ready: Bool) {
+        guard !Task.isCancelled else { return }
+        let message = ready ? "prefetched audio ready" : "audio prefetch unavailable"
+        log(.detail, jobID, "\(url.lastPathComponent): \(message)")
+        guard prefetchedAudio?.jobID == jobID else { return }
+        prefetchedAudio?.ready = ready
+        if ready { wakeDriver() }
     }
 
     private func takePrefetchedAudio(for job: Job) async throws -> DecodedAudio? {
         guard let prefetch = prefetchedAudio, prefetch.jobID == job.id else { return nil }
         prefetchedAudio = nil
-        refreshAudioPrefetch()
         let result = await withTaskCancellationHandler {
             await prefetch.task.value
         } onCancel: {
@@ -797,7 +1034,7 @@ public actor JobQueue {
         try Task.checkCancellation()
         let url = job.sourceURL
         guard !prefetch.task.isCancelled, let result,
-              try await MediaRead.run({ _ in FileVersion(of: url) == result.version }),
+              try await MediaRead.run({ _ in MediaFileVersion(of: url) == result.version }),
               let audio = try? await result.audio.decodedAudio() else {
             try Task.checkCancellation()
             return nil
@@ -807,7 +1044,7 @@ public actor JobQueue {
     }
 
     /// Subtitles ready to be written, and what goes before the extension.
-    private struct FinishedSubtitles {
+    private struct FinishedSubtitles: Sendable {
         let segments: [TimedText]
         var nameSuffix = ""
     }
@@ -822,15 +1059,12 @@ public actor JobQueue {
                 return
             }
             try Task.checkCancellation()
-            let outputURLs = SubtitleFileWriter.destinations(for: job.sourceURL, settings: configuration.output,
-                                                            nameSuffix: finished.nameSuffix, reserved: reservedPaths)
-            update(job.id) {
-                $0.status = .exporting
-                $0.segments = finished.segments
-                $0.pendingOutputURLs = outputURLs
+            let outputURLs = try await reserveExport(finished, for: job, output: configuration.output)
+            let current = jobs.first { $0.id == job.id }
+            try await writeSubtitles {
+                let originals = current?.originalsToWrite(for: finished.segments) ?? []
+                try SubtitleFileWriter.export(finished.segments, originals: originals, to: outputURLs)
             }
-            let originals = jobs.first { $0.id == job.id }?.originalsToWrite(for: finished.segments) ?? []
-            try SubtitleFileWriter.export(finished.segments, originals: originals, to: outputURLs)
             currentRun?.completed += 1
             update(job.id) {
                 $0.pendingOutputURLs = []
@@ -848,6 +1082,7 @@ public actor JobQueue {
                 $0 = job  // restore the input, including any unsaved editor text supplied for translation
                 if !requeues {
                     $0.status = .cancelled
+                    $0.linesBeforeLanguageModel = Self.translationInput(of: job)
                     $0.segments = []
                 }
             }
@@ -856,10 +1091,14 @@ public actor JobQueue {
             currentRun?.failed += 1
             update(job.id) {
                 $0.status = .failed(message: error.localizedDescription)
-                if $0.pendingOutputURLs.isEmpty { $0.segments = [] }
+                if $0.pendingOutputURLs.isEmpty {
+                    if $0.linesBeforeLanguageModel.isEmpty { $0.linesBeforeLanguageModel = Self.translationInput(of: job) }
+                    $0.segments = []
+                }
             }
             log(.error, job.id, "\(fileName): \(error.localizedDescription)")
         }
+        if !isStopping || jobs.first(where: { $0.id == job.id })?.status != .queued { recognized[job.id] = nil }
         jobStarts[job.id] = nil
     }
 
@@ -873,10 +1112,13 @@ public actor JobQueue {
     private func recognize(_ job: Job, with model: RecognitionModel, configuration: Configuration) async {
         markStarted(job)
         await runStage(of: job, configuration: configuration) {
-            guard await beginRecognition() else { throw CancellationError() }
-            defer { endRecognition() }
             try Task.checkCancellation()
-            let segments = try await recognizeSpeech(in: job, with: model, configuration: configuration)
+            if !queueHoldsRecognition {
+                guard await beginRecognition() else { throw CancellationError() }
+                queueHoldsRecognition = true
+            }
+            try Task.checkCancellation()
+            let segments = try await recognitionResult(for: job, model: model, configuration: configuration)
             try Task.checkCancellation()
             guard let llm = configuration.llm, llm.settings.isEnabled, !segments.isEmpty else {
                 return FinishedSubtitles(segments: segments)
@@ -885,9 +1127,36 @@ public actor JobQueue {
                 $0.segments = segments
                 $0.status = .refining(completedBatches: 0, totalBatches: 1)
             }
-            handToLanguageModel(job, step: .refineRecognized(segments, model: model), configuration: configuration)
+            readyToRefine[job.id] = job
+            if languageModelJobID != nil {
+                log(.detail, job.id, "Waiting for the language model to finish the previous file")
+            }
             return nil
         }
+    }
+
+    private func recognitionResult(for job: Job, model: RecognitionModel, configuration: Configuration) async throws -> [TimedText] {
+        let previous = recognized[job.id]
+        let needsCheckpoint = configuration.llm?.settings.isEnabled == true
+        let version = needsCheckpoint || previous != nil || waveformCache != nil
+            ? try await MediaRead.run { _ in MediaFileVersion(of: job.sourceURL) } : nil
+        if let previous, previous.version == version, previous.matches(configuration, model: model) {
+            update(job.id) { $0.speechSpans = previous.speechSpans }
+            log(.info, job.id, "Reusing completed speech recognition")
+            return previous.segments
+        }
+        recognized[job.id] = nil
+        let segments = try await recognizeSpeech(in: job, with: model, configuration: configuration, version: version)
+        if needsCheckpoint, let version, !segments.isEmpty,
+           let current = jobs.first(where: { $0.id == job.id }) {
+            recognized[job.id] = RecognizedAudio(
+                version: version, engine: configuration.engine, filter: configuration.filter,
+                enhanceAudioForVAD: configuration.enhanceAudioForVAD,
+                qwenContext: configuration.recognitionOptions(for: model).qwenContext,
+                segments: segments, speechSpans: current.speechSpans
+            )
+        }
+        return segments
     }
 
     private enum LanguageModelStep: Sendable {
@@ -897,16 +1166,16 @@ public actor JobQueue {
         case translateSubtitles
     }
 
-    /// Queues the step behind the language model steps already handed over.
-    private func handToLanguageModel(_ job: Job, step: LanguageModelStep, configuration: Configuration) {
-        if languageModelJobID != nil {
-            waitingSteps.append((job, step, configuration))
-            if case .translateSubtitles = step { waitingSubtitleIDs.insert(job.id) }
-            log(.detail, job.id, "Waiting for the language model to finish the previous file")
-            return
+    private func startLanguageStep(_ job: Job, configuration: Configuration) {
+        let input = readyToRefine.removeValue(forKey: job.id) ?? job
+        let step: LanguageModelStep
+        if let model = input.model {
+            step = .refineRecognized(job.segments, model: model)
+        } else {
+            step = .translateSubtitles
         }
         languageModelJobID = job.id
-        jobTasks[job.id] = Task { await runLanguageModelStep(step, of: job, configuration: configuration) }
+        jobTasks[job.id] = Task { await runLanguageModelStep(step, of: input, configuration: configuration) }
     }
 
     private func runLanguageModelStep(_ step: LanguageModelStep, of job: Job, configuration: Configuration) async {
@@ -929,12 +1198,8 @@ public actor JobQueue {
             }
         }
         jobTasks[job.id] = nil
+        addedConfigurations[job.id] = nil
         languageModelJobID = nil
-        if !waitingSteps.isEmpty {
-            let next = waitingSteps.removeFirst()
-            waitingSubtitleIDs.remove(next.job.id)
-            handToLanguageModel(next.job, step: next.step, configuration: next.configuration)
-        }
         wakeDriver()
     }
 
@@ -972,7 +1237,8 @@ public actor JobQueue {
     private func recognizeSpeech(
         in job: Job,
         with model: RecognitionModel,
-        configuration: Configuration
+        configuration: Configuration,
+        version: MediaFileVersion?
     ) async throws -> [TimedText] {
         try Task.checkCancellation()
         let pipeline = try await loadPipeline(model, for: job.id, settings: configuration.engine)
@@ -980,12 +1246,11 @@ public actor JobQueue {
         update(job.id) { $0.status = .decodingAudio }
 
         let jobID = job.id
-        transcriptionStart = ContinuousClock.now
-        audioDuration = nil
+        activeRecognitions[jobID]?.start = .now
         let segments = try await withOrderedProgress { queue, progress in
             queue.record(progress, for: jobID)
         } work: { report in
-            let options = configuration.recognitionOptions(for: model, audioDecoded: waveformKeeper(for: job.sourceURL))
+            let options = configuration.recognitionOptions(for: model, audioDecoded: waveformKeeper(for: job.sourceURL, version: version))
             if let audio = try await takePrefetchedAudio(for: job) {
                 return try await pipeline.transcribe(audio: audio, options: options, progress: report)
             }
@@ -998,10 +1263,10 @@ public actor JobQueue {
     }
 
     /// Stores the waveform of audio the transcription decoded; `nil` without a cache.
-    private nonisolated func waveformKeeper(for mediaURL: URL) -> (@Sendable ([Float]) -> Void)? {
-        guard let cache = waveformCache else { return nil }
+    private nonisolated func waveformKeeper(for mediaURL: URL, version: MediaFileVersion?) -> (@Sendable ([Float]) -> Void)? {
+        guard let cache = waveformCache, let version else { return nil }
         return { @Sendable samples in
-            cache.store(Waveform(samples: samples), for: mediaURL)
+            cache.store(Waveform(samples: samples), for: mediaURL, version: version)
         }
     }
 
@@ -1009,7 +1274,10 @@ public actor JobQueue {
     /// translation is the whole job, so its errors fail the job.
     private func translateSubtitles(of job: Job, with llm: LLMConfiguration) async throws -> [TimedText] {
         update(job.id) { $0.status = .readingSubtitles }
-        let original = job.segments.isEmpty ? try SubtitleParser.parse(fileAt: job.sourceURL) : job.segments
+        let original = job.segments.isEmpty
+            ? try await MediaRead.run { _ in try SubtitleParser.parse(fileAt: job.sourceURL) }
+            : job.segments
+        try Task.checkCancellation()
         log(.info, job.id, "Read \(original.count) subtitles")
         update(job.id) { $0.segments = original }  // shown while translating
         return try await refine(
@@ -1031,7 +1299,7 @@ public actor JobQueue {
             return try await engine.pipeline(for: model, settings: settings)
         }
         let weights = settings.backend.weights(of: model)
-        let size = weights.flatMap(ActivityFormatting.fileSize(of:)).map { ", \($0)" } ?? ""
+        let size = try await MediaRead.run { _ in weights.flatMap(ActivityFormatting.fileSize(of:)).map { ", \($0)" } ?? "" }
         log(.info, jobID, "Loading \(model.displayName) with \(engineName)…")
         log(.detail, jobID, "Weights: \(weights?.path ?? "none")\(size)")
         switch model.decoding {
@@ -1070,7 +1338,7 @@ public actor JobQueue {
     }
 
     private func logTranscriptionSpeed(for jobID: UUID, segmentCount: Int) {
-        guard let transcriptionStart, let audioDuration else {
+        guard let active = activeRecognitions[jobID], let transcriptionStart = active.start, let audioDuration = active.duration else {
             return
         }
         let elapsed = ContinuousClock.now - transcriptionStart
@@ -1163,7 +1431,9 @@ public actor JobQueue {
         guard jobTasks[jobID]?.isCancelled == false else { return }
         switch progress {
         case .decodedAudio(let duration, let timestampJumps):
-            audioDuration = duration
+            activeRecognitions[jobID]?.duration = duration
+            // The next file no longer competes with the current file's audio read.
+            wakeDriver()
             log(.detail, jobID, "Audio: \(ActivityFormatting.clock(duration.seconds)) at 16 kHz mono")
             if !timestampJumps.isEmpty {
                 logTimestampJumps(timestampJumps, for: jobID)

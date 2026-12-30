@@ -120,7 +120,10 @@ public actor TranscriptionEngine {
         let decoder = FallbackDecoder(windowDecoder: WindowDecoder(
             tokenizer: tokenizer, settings: decoding
         ))
-        let pipelineSettings = TranscriptionPipeline.Settings(model: model, concurrentChunkCount: settings.concurrentChunkCount)
+        // Never block extra cooperative threads waiting for an MLX decoder slot.
+        let chunks = settings.backend == .mlx
+            ? min(settings.concurrentChunkCount, WhisperMLXBackend.slotCount) : settings.concurrentChunkCount
+        let pipelineSettings = TranscriptionPipeline.Settings(model: model, concurrentChunkCount: chunks)
         return TranscriptionPipeline(
             vadModel: try WhisperVADModel(contentsOf: vadURL),
             segmentGenerator: SegmentGenerator(backend: backend, decoder: decoder),

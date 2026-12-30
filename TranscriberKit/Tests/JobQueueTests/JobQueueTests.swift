@@ -566,12 +566,20 @@ struct SubtitleEditingJobTests {
 /// A language model that holds every reply until `release()`.
 final class HeldChat: StructuredChatCompleting {
     private let isReleased = Mutex(false)
+    private let requests = Mutex((active: 0, peak: 0))
+    var active: Int { requests.withLock { $0.active } }
+    var peak: Int { requests.withLock { $0.peak } }
 
     func release() {
         isReleased.withLock { $0 = true }
     }
 
     func completeJSON(model: String, messages: [ChatMessage], schemaName: String, schema: [String: any Sendable], temperature: Double, onDelta: (String?) -> Void) async throws -> Data {
+        requests.withLock {
+            $0.active += 1
+            $0.peak = max($0.peak, $0.active)
+        }
+        defer { requests.withLock { $0.active -= 1 } }
         while !isReleased.withLock({ $0 }) {
             try await Task.sleep(for: .milliseconds(20))
         }
