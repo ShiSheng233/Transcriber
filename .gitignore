@@ -17,7 +17,7 @@ __pycache__/
 # Tool downloads and intermediates (make clean-tools)
 /.build-tools/
 
-# Built by `make whisper-xcframework`
+# FFmpeg frameworks built by `make ffmpeg-xcframeworks`
 /TranscriberKit/Vendor
 
 # Parity media and outputs (user files, make baseline-a)

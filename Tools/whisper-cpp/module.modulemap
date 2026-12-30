@@ -1,8 +1,0 @@
-module whisper {
-    header "whisper.h"
-    link "c++"
-    link framework "Accelerate"
-    link framework "Foundation"
-    link framework "Metal"
-    export *
-}

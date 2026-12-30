@@ -16,7 +16,6 @@ let package = Package(
         .library(name: "SubtitleExport", targets: ["SubtitleExport"]),
         .library(name: "SubtitlePostProcessing", targets: ["SubtitlePostProcessing"]),
         .library(name: "TranscriptionPipeline", targets: ["TranscriptionPipeline"]),
-        .library(name: "WhisperCpp", targets: ["WhisperCpp"]),
         .library(name: "WhisperDecoding", targets: ["WhisperDecoding"]),
         .library(name: "WhisperMLX", targets: ["WhisperMLX"]),
         .executable(name: "transcriber-cli", targets: ["transcriber-cli"]),
@@ -40,7 +39,7 @@ let package = Package(
             name: "JobQueue",
             dependencies: [
                 "TranscriberCore", "AudioOverview", "LLMTranslation", "MediaDecoding", "SpeechDetection", "SubtitleExport", "TranscriptionPipeline",
-                "WhisperCpp", "WhisperDecoding", "WhisperMLX",
+                "WhisperDecoding", "WhisperMLX",
                 .product(name: "MLX", package: "mlx-swift"),
                 .product(name: "MLXAudioSTT", package: "mlx-audio-swift"),
             ]
@@ -85,10 +84,6 @@ let package = Package(
                 .product(name: "MLXFast", package: "mlx-swift"),
             ]
         ),
-        .target(
-            name: "WhisperCpp",
-            dependencies: ["TranscriberCore", "AudioFeatures", "WhisperDecoding", "whisper"]
-        ),
         .executableTarget(
             name: "transcriber-cli",
             dependencies: [
@@ -98,10 +93,8 @@ let package = Package(
                 "JobQueue",
                 "LLMTranslation",
                 "MediaDecoding",
-                "SpeechDetection",
                 "SubtitleExport",
                 "TranscriptionPipeline",
-                "WhisperCpp",
                 "WhisperDecoding",
                 "WhisperMLX",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
@@ -165,8 +158,6 @@ let package = Package(
             dependencies: ["WhisperDecoding", "TranscriberCore"],
             resources: [.copy("Fixtures")]
         ),
-        // whisper.cpp built by `make whisper-xcframework` (see the root Makefile).
-        .binaryTarget(name: "whisper", path: "Vendor/whisper.xcframework"),
         // FFmpeg built by `make ffmpeg-xcframeworks` (LGPL, dynamic).
         .binaryTarget(name: "libavcodec", path: "Vendor/libavcodec.xcframework"),
         .binaryTarget(name: "libavformat", path: "Vendor/libavformat.xcframework"),

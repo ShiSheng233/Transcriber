@@ -1,5 +1,5 @@
 /// CTranslate2's Whisper `ApplyTimestampRules` (src/models/whisper.cc), which
-/// differs from OpenAI's and whisper.cpp's in the details kept here:
+/// differs from OpenAI's in the details kept here:
 ///
 /// - Step 0 must be a timestamp no later than `maximumInitialTimestamp`.
 /// - After a timestamp pair, text must follow. A single timestamp must be

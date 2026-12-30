@@ -95,9 +95,6 @@
         }, {
           "product-name": "TranscriberCore",
           "build-phase": { "build-phase": "frameworks" },
-        }, {
-          "product-name": "WhisperCpp",
-          "build-phase": { "build-phase": "frameworks" },
         },
       ],
       "build-settings": {

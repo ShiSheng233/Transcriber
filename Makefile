@@ -4,8 +4,8 @@
 # gitignored; `make clean-tools` removes all of it.
 
 TOOLS_DIR         ?= .build-tools
-NCPU              := $(shell sysctl -n hw.ncpu)
-CMAKE             ?= $(shell command -v cmake 2>/dev/null || echo uvx cmake)
+NCPU               = $(shell sysctl -n hw.ncpu)
+DEPLOYMENT_TARGET := 15.0
 
 # Keep uv's package cache and any Python it installs inside $(TOOLS_DIR).
 export UV_CACHE_DIR          := $(abspath $(TOOLS_DIR))/uv-cache
@@ -17,39 +17,11 @@ export HF_HOME               := $(abspath $(TOOLS_DIR))/huggingface
 DOWNLOAD := curl -fL --retry 20 --retry-all-errors --retry-delay 5 -C -
 verify_sha256 = echo "$(1)  $(2)" | shasum -a 256 -c -
 
-# whisper.cpp ------------------------------------------------------------------
-# Build the CPU and Metal backends for Apple Silicon.
-
-WHISPER_VERSION     := v1.9.5
-DEPLOYMENT_TARGET   := 15.0
-WHISPER_SOURCE      := $(TOOLS_DIR)/whisper.cpp-$(WHISPER_VERSION)
-WHISPER_BUILD       := $(TOOLS_DIR)/whisper-build
-WHISPER_STAGING     := $(TOOLS_DIR)/whisper-staging
-WHISPER_XCFRAMEWORK := TranscriberKit/Vendor/whisper.xcframework
-
-WHISPER_CMAKE_FLAGS := \
-	-DCMAKE_BUILD_TYPE=Release \
-	-DCMAKE_OSX_ARCHITECTURES=arm64 \
-	-DCMAKE_OSX_DEPLOYMENT_TARGET=$(DEPLOYMENT_TARGET) \
-	-DBUILD_SHARED_LIBS=OFF \
-	-DWHISPER_BUILD_EXAMPLES=OFF \
-	-DWHISPER_BUILD_TESTS=OFF \
-	-DWHISPER_BUILD_SERVER=OFF \
-	-DWHISPER_COREML=OFF \
-	-DGGML_METAL=ON \
-	-DGGML_METAL_EMBED_LIBRARY=ON \
-	-DGGML_METAL_USE_BF16=ON \
-	-DGGML_NATIVE=OFF \
-	-DGGML_OPENMP=OFF
-
-.PHONY: FORCE help whisper-xcframework ffmpeg-xcframeworks whisper-models whisper-models-q8_0 mlx-models vad-model parity-fixtures baseline-a ours parity-report build test test-app clean-tools release release-archive release-export release-notarize release-cask release-publish
+.PHONY: FORCE help ffmpeg-xcframeworks mlx-models vad-model parity-fixtures baseline-a ours parity-report build test test-app clean-tools release release-archive release-export release-notarize release-cask release-publish
 .PHONY: qwen-asr-models cohere-transcribe-models
 
 help:
-	@echo "make whisper-xcframework  Build whisper.cpp $(WHISPER_VERSION) into $(WHISPER_XCFRAMEWORK)"
 	@echo "make ffmpeg-xcframeworks  Build FFmpeg $(FFMPEG_VERSION) (LGPL, audio decoding only) into TranscriberKit/Vendor"
-	@echo "make whisper-models       Download and convert the Whisper models into $(MODELS_DIR)/<model>"
-	@echo "make whisper-models-q8_0  Optional: q8_0 variants (not built by default)"
 	@echo "make mlx-models           Convert the Whisper models to MLX (original precision) into $(MODELS_DIR)/<model>/mlx"
 	@echo "make qwen-asr-models      Download the Qwen3-ASR Japanese anime and galgame model (BF16)"
 	@echo "make cohere-transcribe-models  Download Cohere Transcribe 2.0 (MLX BF16)"
@@ -64,26 +36,6 @@ help:
 	@echo "make clean-tools          Delete $(TOOLS_DIR) (downloads and intermediates)"
 	@echo "make release              Archive, sign with Developer ID, notarize, zip and write the cask (docs/RELEASING.md)"
 	@echo "make release-publish      Push, create the GitHub release and update the Homebrew tap"
-
-whisper-xcframework: $(WHISPER_XCFRAMEWORK)
-
-$(WHISPER_SOURCE):
-	git clone --quiet --depth 1 --branch $(WHISPER_VERSION) https://github.com/ggml-org/whisper.cpp $@
-
-# The source is fetched inside the recipe, so deleting $(TOOLS_DIR) does not
-# make an existing xcframework look out of date.
-$(WHISPER_XCFRAMEWORK): Tools/whisper-cpp/module.modulemap
-	$(MAKE) $(WHISPER_SOURCE)
-	rm -rf $(WHISPER_BUILD)
-	$(CMAKE) -S $(WHISPER_SOURCE) -B $(WHISPER_BUILD) $(WHISPER_CMAKE_FLAGS)
-	$(CMAKE) --build $(WHISPER_BUILD) --config Release -j $(NCPU)
-	rm -rf $(WHISPER_STAGING)
-	mkdir -p $(WHISPER_STAGING)/include
-	libtool -static -no_warning_for_no_symbols -o $(WHISPER_STAGING)/libwhisper.a $$(find $(WHISPER_BUILD) -name '*.a')
-	cp $(WHISPER_SOURCE)/include/whisper.h $(WHISPER_SOURCE)/ggml/include/*.h $(WHISPER_STAGING)/include/
-	cp Tools/whisper-cpp/module.modulemap $(WHISPER_STAGING)/include/
-	rm -rf $@
-	xcodebuild -create-xcframework -library $(WHISPER_STAGING)/libwhisper.a -headers $(WHISPER_STAGING)/include -output $@
 
 # FFmpeg -----------------------------------------------------------------------
 #
@@ -171,42 +123,20 @@ $(foreach library,$(FFMPEG_LIBRARIES),$(eval $(call ffmpeg_framework,$(library))
 
 # Whisper models ---------------------------------------------------------------
 #
-# Hugging Face checkpoints are converted to ggml at their original precision
-# with our own converter (see Tools/model-conversion/convert_whisper_to_ggml.py):
-# ChickenRice was trained and published in bfloat16, whisper-ja-1.5B in float16.
-# whisper-models-q8_0 builds optional
-# quantized variants with whisper.cpp's quantize tool and is not part of the
-# default build.
-#
-# Every model lives in its own folder, $(MODELS_DIR)/<model>/, next to its
-# model.json (copied from ModelConfigurations/), which is all the app needs to
-# list and run it.
+# The model manifest and tokenizer live beside the converted MLX folder.
+# Download rules are shared with the tokenizer parity fixtures.
 
-MODELS_DIR          := Models
-DOWNLOADS_DIR       := $(TOOLS_DIR)/downloads
-HUGGING_FACE        := https://huggingface.co
-GGML_CONVERTER      := Tools/model-conversion/convert_whisper_to_ggml.py
-
-OPENAI_WHISPER_COMMIT := 86098128c0b4f24f0e2aa2994de830614b474227
-MEL_FILTERS           := $(DOWNLOADS_DIR)/mel_filters.npz
-
-WHISPER_TOOLS_BUILD := $(TOOLS_DIR)/whisper-tools-build
-WHISPER_QUANTIZE    := $(WHISPER_TOOLS_BUILD)/bin/whisper-quantize
-
-WHISPER_MODELS := chickenrice-v0.2 whisper-ja-1.5b anime-whisper
+MODELS_DIR           := Models
+DOWNLOADS_DIR        := $(TOOLS_DIR)/downloads
+HUGGING_FACE         := https://huggingface.co
+WHISPER_MODELS       := chickenrice-v0.2 whisper-ja-1.5b anime-whisper
 MODEL_CONFIGURATIONS := ModelConfigurations
 
-$(MEL_FILTERS):
-	mkdir -p $(@D)
-	curl -fsSL -o $@ https://raw.githubusercontent.com/openai/whisper/$(OPENAI_WHISPER_COMMIT)/whisper/assets/mel_filters.npz
-
-$(WHISPER_QUANTIZE): | $(WHISPER_SOURCE)
-	$(CMAKE) -S $(WHISPER_SOURCE) -B $(WHISPER_TOOLS_BUILD) -DCMAKE_BUILD_TYPE=Release -DGGML_METAL=OFF -DWHISPER_BUILD_TESTS=OFF
-	$(CMAKE) --build $(WHISPER_TOOLS_BUILD) --config Release --target whisper-quantize -j $(NCPU)
-
 # $(1): model name, $(2): Hugging Face repo, $(3): pinned revision,
-# $(4): SHA-256 of model.safetensors at that revision, $(5): ggml weight type
+# $(4): SHA-256 of model.safetensors at that revision, $(5): MLX dtype
 define whisper_model
+MLX_DTYPE_$(1) := $(5)
+
 $(DOWNLOADS_DIR)/$(1)/%:
 	mkdir -p $$(@D)
 	$(DOWNLOAD) -o $$@.partial $(HUGGING_FACE)/$(2)/resolve/$(3)/$$*
@@ -218,12 +148,6 @@ $(DOWNLOADS_DIR)/$(1)/model.safetensors:
 	$$(call verify_sha256,$(4),$$@.partial)
 	mv $$@.partial $$@
 
-# Inputs are fetched inside the recipe, so deleting the downloads after
-# conversion does not make the converted model look out of date.
-$(MODELS_DIR)/$(1)/ggml.bin: $(GGML_CONVERTER)
-	$(MAKE) $(MEL_FILTERS) $(DOWNLOADS_DIR)/$(1)/config.json $(DOWNLOADS_DIR)/$(1)/vocab.json $(DOWNLOADS_DIR)/$(1)/model.safetensors
-	uv run --script $(GGML_CONVERTER) $(DOWNLOADS_DIR)/$(1) $(MEL_FILTERS) $$@ --weight-type $(5)
-
 # The Swift decoder reads token ids and text from the model's own tokenizer.json.
 $(MODELS_DIR)/$(1)/tokenizer.json:
 	$(MAKE) $(DOWNLOADS_DIR)/$(1)/tokenizer.json
@@ -233,15 +157,12 @@ $(MODELS_DIR)/$(1)/tokenizer.json:
 $(MODELS_DIR)/$(1)/model.json: $(MODEL_CONFIGURATIONS)/$(1).json
 	mkdir -p $$(@D)
 	cp $$< $$@
-
-$(MODELS_DIR)/$(1)/ggml-q8_0.bin: $(MODELS_DIR)/$(1)/ggml.bin $(WHISPER_QUANTIZE)
-	$(WHISPER_QUANTIZE) $$< $$@ q8_0
 endef
 
-$(eval $(call whisper_model,chickenrice-v0.2,chickenrice0721/whisper-large-v2-translate-zh-v0.2-st,cc6f01704d188c6ed2d1ab84b83734f964c9a45a,0abdde18518f3902913e4e2124145fb7d4635ebba88fd5c035b71819ec328ad0,bf16))
-$(eval $(call whisper_model,whisper-ja-1.5b,efwkjn/whisper-ja-1.5B,72c13fb7b6cc2a831780cdd79cd1a829e77bab02,0bf92cf794ebb2cef2699c24dc71184be6a1ac133cc3c64f228ea08173d0155f,f16))
+$(eval $(call whisper_model,chickenrice-v0.2,chickenrice0721/whisper-large-v2-translate-zh-v0.2-st,cc6f01704d188c6ed2d1ab84b83734f964c9a45a,0abdde18518f3902913e4e2124145fb7d4635ebba88fd5c035b71819ec328ad0,bfloat16))
+$(eval $(call whisper_model,whisper-ja-1.5b,efwkjn/whisper-ja-1.5B,72c13fb7b6cc2a831780cdd79cd1a829e77bab02,0bf92cf794ebb2cef2699c24dc71184be6a1ac133cc3c64f228ea08173d0155f,float16))
 # anime-whisper is published in float32; float16 halves it without a measurable loss.
-$(eval $(call whisper_model,anime-whisper,litagin/anime-whisper,22e2008a8182b357da3922a6308d095008f72973,15c672f0bf687b1c67aa14325f9c382c6919f1fce976f990513618b464a3c626,f16))
+$(eval $(call whisper_model,anime-whisper,litagin/anime-whisper,22e2008a8182b357da3922a6308d095008f72973,15c672f0bf687b1c67aa14325f9c382c6919f1fce976f990513618b464a3c626,float16))
 
 # anime-whisper ships no tokenizer.json. It was fine-tuned from
 # kotoba-whisper-v2.0, whose tokenizer.json is used after checking that it
@@ -256,19 +177,10 @@ $(DOWNLOADS_DIR)/anime-whisper/tokenizer.json: Tools/model-conversion/check_toke
 
 MODEL_FILES = $(foreach model,$(WHISPER_MODELS),$(addprefix $(MODELS_DIR)/$(model)/,$(1)))
 
-whisper-models: $(call MODEL_FILES,model.json ggml.bin tokenizer.json)
-	for model in $(WHISPER_MODELS); do \
-		(cd $(MODELS_DIR)/$$model && shasum -a 256 ggml.bin tokenizer.json > SHA256SUMS) || exit 1; \
-	done
-
-whisper-models-q8_0: $(call MODEL_FILES,ggml-q8_0.bin)
-
 # MLX models -------------------------------------------------------------------
 #
-# Converted with mlx-whisper's own convert() (hf_to_pt path) at a pinned
-# mlx-examples commit, through convert_whisper_to_mlx.py so ChickenRice can stay
-# bfloat16. It drops proj_out like whisper.cpp does; our ggml converter has
-# already verified it is tied for both models.
+# convert_whisper_to_mlx.py checks for a tied output projection before
+# converting at the model's configured precision using mlx-whisper.
 
 MLX_EXAMPLES_COMMIT := 796f5b53cab69a3d48a44233ce21aae889e94a08
 # mlx-whisper itself comes from the same commit: PyPI's 0.4.3 still loads
@@ -280,20 +192,18 @@ $(MLX_CONVERTER):
 	mkdir -p $(@D)
 	curl -fsSL -o $@ https://raw.githubusercontent.com/ml-explore/mlx-examples/$(MLX_EXAMPLES_COMMIT)/whisper/convert.py
 
-# $(1): model name, $(2): MLX dtype (the checkpoint's own precision)
-define mlx_model
-$(MODELS_DIR)/$(1)/mlx/model.safetensors:
-	$(MAKE) $(MLX_CONVERTER) $(DOWNLOADS_DIR)/$(1)/config.json $(DOWNLOADS_DIR)/$(1)/model.safetensors
+# A single conversion creates both files. Fetch inputs inside the recipe so
+# removing .build-tools never invalidates a complete installation.
+$(MODELS_DIR)/%/mlx/model.safetensors $(MODELS_DIR)/%/mlx/config.json:
+	$(MAKE) $(MLX_CONVERTER) $(DOWNLOADS_DIR)/$*/config.json $(DOWNLOADS_DIR)/$*/model.safetensors
 	uv run --no-project --python 3.12 --with "$(MLX_WHISPER_PACKAGE)" \
-		python Tools/model-conversion/convert_whisper_to_mlx.py $(MLX_CONVERTER) $(DOWNLOADS_DIR)/$(1) $$(@D) $(2)
+		python Tools/model-conversion/convert_whisper_to_mlx.py $(MLX_CONVERTER) $(DOWNLOADS_DIR)/$* $(@D) $(MLX_DTYPE_$*)
 
-endef
+# Include Makefile so upgrading also replaces a checksum list in the old format.
+$(MODELS_DIR)/%/SHA256SUMS: $(MODELS_DIR)/%/tokenizer.json $(MODELS_DIR)/%/mlx/model.safetensors $(MODELS_DIR)/%/mlx/config.json Makefile
+	cd $(@D) && shasum -a 256 tokenizer.json mlx/config.json mlx/model.safetensors > SHA256SUMS.partial && mv SHA256SUMS.partial SHA256SUMS
 
-$(eval $(call mlx_model,chickenrice-v0.2,bfloat16))
-$(eval $(call mlx_model,whisper-ja-1.5b,float16))
-$(eval $(call mlx_model,anime-whisper,float16))
-
-mlx-models: $(call MODEL_FILES,model.json tokenizer.json mlx/model.safetensors)
+mlx-models: $(call MODEL_FILES,model.json tokenizer.json mlx/model.safetensors mlx/config.json SHA256SUMS)
 
 # Qwen3-ASR models --------------------------------------------------------------
 # The Swift MLX loader accepts the original Hugging Face safetensors.
@@ -467,15 +377,15 @@ FORCE:
 
 # TranscriberKit ---------------------------------------------------------------
 
-build: $(WHISPER_XCFRAMEWORK)
+build:
 	swift build --package-path TranscriberKit
 
-test: $(WHISPER_XCFRAMEWORK)
+test:
 	swift test --package-path TranscriberKit
 
 # The app's ViewModels, built from its sources that do not import AppKit into
 # an unhosted test bundle: the app itself never launches.
-test-app: $(WHISPER_XCFRAMEWORK)
+test-app:
 	xcodebuild test -project Transcriber.xcodeproj -scheme TranscriberTests -destination 'platform=macOS' -quiet
 
 clean-tools:
@@ -515,8 +425,8 @@ release:
 # Only checks for the vendored frameworks: as prerequisites, FFmpeg's would be
 # rebuilt whenever .build-tools has been cleaned.
 release-archive:
-	@for framework in $(WHISPER_XCFRAMEWORK) $(FFMPEG_XCFRAMEWORKS); do \
-		[ -d $$framework ] || { echo "Missing $$framework; run make whisper-xcframework ffmpeg-xcframeworks"; exit 1; }; \
+	@for framework in $(FFMPEG_XCFRAMEWORKS); do \
+		[ -d $$framework ] || { echo "Missing $$framework; run make ffmpeg-xcframeworks"; exit 1; }; \
 	done
 	rm -rf $(RELEASE_ARCHIVE)
 	xcodebuild archive -project Transcriber.xcodeproj -scheme Transcriber -configuration Release \
