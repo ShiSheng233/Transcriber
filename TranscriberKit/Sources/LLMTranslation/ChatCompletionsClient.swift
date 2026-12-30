@@ -234,7 +234,9 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
         let data = Data(text.utf8)
-        guard !text.hasPrefix("{") || !text.hasSuffix("}") else { return data }
+        if text.hasPrefix("{"), text.hasSuffix("}"), (try? JSONSerialization.jsonObject(with: data)) != nil {
+            return data
+        }
 
         var start: Data.Index?
         var depth = 0
@@ -253,7 +255,11 @@ public final class ChatCompletionsClient: StructuredChatCompleting {
                 depth += 1
             case UInt8(ascii: "}") where depth > 0:
                 depth -= 1
-                if depth == 0, let start { return Data(data[start...index]) }
+                if depth == 0, let candidateStart = start {
+                    let candidate = Data(data[candidateStart...index])
+                    if (try? JSONSerialization.jsonObject(with: candidate)) != nil { return candidate }
+                    start = nil
+                }
             case UInt8(ascii: "\"") where depth > 0:
                 quoted = true
             default:

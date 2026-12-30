@@ -165,6 +165,18 @@ struct ChatCompletionsClientTests {
         #expect(ChatCompletionsClient.extractingJSONObject(Data(wrapped.utf8)) == Data(json.utf8))
     }
 
+    @Test func extractsObjectBeforeTrailingBracedCommentary() {
+        let json = #"{"lines":[{"id":0,"text":"hello"}]}"#
+        let wrapped = "\(json)\nNote: {done}"
+        #expect(ChatCompletionsClient.extractingJSONObject(Data(wrapped.utf8)) == Data(json.utf8))
+    }
+
+    @Test func skipsBraceNotationBeforeJSONObject() {
+        let json = #"{"lines":[{"id":0,"text":"hello"}]}"#
+        let wrapped = "Here is {id, text}: \(json)"
+        #expect(ChatCompletionsClient.extractingJSONObject(Data(wrapped.utf8)) == Data(json.utf8))
+    }
+
     @Test func trimsUnwrappedAndIncompleteContent() {
         let json = #"{"lines":[]}"#
         #expect(ChatCompletionsClient.extractingJSONObject(Data("  \(json) \n".utf8)) == Data(json.utf8))
