@@ -9,7 +9,7 @@ public struct NoRepeatNgram: LogitsProcessor {
 
     public func process(_ logits: inout [Float], mask: inout TokenMask, step: DecodingStep) {
         let tokens = step.generatedTokens
-        guard size > 0, tokens.count + 1 >= size else {
+        guard size > 0, tokens.count >= size else {
             return
         }
         // The last size - 1 tokens, followed by any token seen after them before.

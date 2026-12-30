@@ -109,6 +109,26 @@ struct LogitsProcessorTests {
         #expect(abs(logProbabilities[1] - log(0.5)) < 1e-6)
     }
 
+    @Test func timestampNormalizationMatchesSeparateMasking() {
+        let rules = timestampRules()
+        let suppress = SuppressTokens(tokens: [2, 22])
+        for tokens in [[], [20], [20, 1], [20, 1, 24], [20, 1, 24, 24]] {
+            let step = DecodingStep(index: tokens.count, generatedTokens: tokens)
+            for score: Float in [-1, 0, log(Float(8)), 10] {
+                var logits = [Float](repeating: 0, count: Self.vocabularySize)
+                logits[0] = score
+                for processors: [any LogitsProcessor] in [[suppress, rules], [rules, suppress], []] {
+                    var reference = logits
+                    var mask = TokenMask()
+                    for processor in processors { processor.process(&reference, mask: &mask, step: step) }
+                    mask.apply(to: &reference)
+                    let pipeline = LogitsPipeline(processors: processors)
+                    #expect(pipeline.logProbabilities(from: logits, step: step) == LogSoftmax.apply(reference))
+                }
+            }
+        }
+    }
+
     @Test func greedySamplerPicksTheLowestIdOnTies() {
         var generator = SystemRandomNumberGenerator()
         #expect(GreedySampler().sample(from: [-1, 0, 0], using: &generator) == 1)
@@ -130,6 +150,12 @@ struct NoRepeatNgramTests {
         NoRepeatNgram(size: size).process(&logits, mask: &mask, step: DecodingStep(index: tokens.count, generatedTokens: tokens))
         mask.apply(to: &logits)
         return logits.indices.filter { logits[$0] == -.infinity }
+    }
+
+    @Test func anIncompleteFirstNgramNeverSuppressesAnything() {
+        #expect(disabled(after: [], size: 1).isEmpty)
+        #expect(disabled(after: [1], size: 2).isEmpty)
+        #expect(disabled(after: [1, 2], size: 3).isEmpty)
     }
 
     @Test func bansTokensThatWouldRepeatAnNgram() {

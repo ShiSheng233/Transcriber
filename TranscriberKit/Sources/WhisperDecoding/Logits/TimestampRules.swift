@@ -28,6 +28,12 @@ public struct TimestampRules: LogitsProcessor {
     }
 
     public func process(_ logits: inout [Float], mask: inout TokenMask, step: DecodingStep) {
+        _ = applyRules(logits, mask: &mask, step: step)
+    }
+
+    /// If the probability test already normalized the final mask, the sampler
+    /// can reuse that exact array. Never change the comparison's rounding.
+    func applyRules(_ logits: [Float], mask: inout TokenMask, step: DecodingStep) -> [Float]? {
         mask.disable(noTimestamps)
 
         if step.index == 0 {
@@ -35,11 +41,11 @@ public struct TimestampRules: LogitsProcessor {
             if maximumInitialTimestamp < timestampEnd {
                 mask.disable((maximumInitialTimestamp + 1)...timestampEnd)
             }
-            return
+            return nil
         }
 
         guard let lastToken = step.generatedTokens.last else {
-            return
+            return nil
         }
         let shouldCheckTimestampProbability: Bool
         if isTimestamp(lastToken) {
@@ -59,9 +65,15 @@ public struct TimestampRules: LogitsProcessor {
             shouldCheckTimestampProbability = true
         }
 
-        if shouldCheckTimestampProbability && timestampsAreMoreLikelyThanText(logits, mask: mask) {
+        guard shouldCheckTimestampProbability else { return nil }
+        var masked = logits
+        mask.apply(to: &masked)
+        let probabilities = LogSoftmax.apply(masked)
+        if timestampsAreMoreLikelyThanText(probabilities) {
             mask.disable(0..<timestampBegin)
+            return nil  // New mask, so the sampler needs a new normalization.
         }
+        return probabilities
     }
 
     private func isTimestamp(_ token: Int) -> Bool {
@@ -69,10 +81,7 @@ public struct TimestampRules: LogitsProcessor {
     }
 
     /// logsumexp over timestamps > max log probability over text tokens.
-    private func timestampsAreMoreLikelyThanText(_ logits: [Float], mask: TokenMask) -> Bool {
-        var masked = logits
-        mask.apply(to: &masked)
-        let logProbabilities = LogSoftmax.apply(masked)
+    private func timestampsAreMoreLikelyThanText(_ logProbabilities: [Float]) -> Bool {
         let bestTextLogProbability = logProbabilities[0..<timestampBegin].max() ?? -.infinity
         let timestampLogProbability = LogSoftmax.logSumExp(logProbabilities[timestampBegin...timestampEnd])
         return timestampLogProbability > bestTextLogProbability

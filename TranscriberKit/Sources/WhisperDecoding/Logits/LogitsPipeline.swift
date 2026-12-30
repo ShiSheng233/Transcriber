@@ -43,8 +43,14 @@ public struct LogitsPipeline: Sendable {
     public func logProbabilities(from logits: [Float], step: DecodingStep) -> [Float] {
         var processed = logits
         var mask = TokenMask()
-        for processor in processors {
+        for processor in processors.dropLast() {
             processor.process(&processed, mask: &mask, step: step)
+        }
+        // Earlier processors may still be followed by a mask or logit change.
+        if let rules = processors.last as? TimestampRules {
+            if let normalized = rules.applyRules(processed, mask: &mask, step: step) { return normalized }
+        } else {
+            processors.last?.process(&processed, mask: &mask, step: step)
         }
         mask.apply(to: &processed)
         return LogSoftmax.apply(processed)
