@@ -1,5 +1,6 @@
 import ArgumentParser
 import Foundation
+import JobQueue
 import WhisperDecoding
 import WhisperMLX
 
@@ -14,17 +15,21 @@ struct InspectModelCommand: ParsableCommand {
 
     func run() throws {
         let path = try WhisperModelPath(modelPath)
-        let loadStart = ContinuousClock.now
-        let backend = try WhisperMLXBackend(modelDirectory: path.directory)
-        let loadDuration = ContinuousClock.now - loadStart
+        let configuration = try WhisperMLXConfiguration.load(from: path.directory)
         let multilingual: String
-        if let url = path.tokenizer, let tokenizer = try? WhisperTokenizer(contentsOf: url) {
+        if let url = path.tokenizer {
+            let tokenizer = try TranscriptionEngine.whisperTokenizer(
+                at: url, matching: configuration, languageCode: path.decoding?.languageCode
+            )
             let tokens = tokenizer.specialTokens
             // Whisper's language tokens occupy the interval between SOT and the task tokens.
             multilingual = String(tokens.translate - tokens.startOfTranscript > 1)
         } else {
-            multilingual = "unknown (no readable tokenizer)"
+            multilingual = "unknown (no tokenizer)"
         }
+        let loadStart = ContinuousClock.now
+        let backend = try WhisperMLXBackend(modelDirectory: path.directory, configuration: configuration)
+        let loadDuration = ContinuousClock.now - loadStart
         print("""
             type:           Whisper (MLX)
             mel bands:      \(backend.melBandCount)

@@ -439,6 +439,28 @@ struct QueueRecoveryTests {
         #expect(try await snapshot(queue).map(\.sourceURL) == [media, subtitle, subtitle])
     }
 
+    @Test func vocabularyMismatchIsReportedBeforeOpeningTheWeights() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let selected = try model()
+        _ = try file("vad/whisper-vad-asmr.onnx")
+        // Deliberately unreadable as weights. A preflight failure must take precedence.
+        _ = try file("test/mlx/model.safetensors")
+        let config = try file("test/mlx/config.json")
+        let dimensions = [
+            "n_mels": 128, "n_audio_ctx": 1500, "n_audio_state": 1280, "n_audio_head": 20, "n_audio_layer": 32,
+            "n_vocab": 51865, "n_text_ctx": 448, "n_text_state": 1280, "n_text_head": 20, "n_text_layer": 32,
+        ]
+        try JSONEncoder().encode(dimensions).write(to: config)
+        let tokenizer = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("WhisperDecodingTests/Fixtures/whisper-ja-1.5b.tokenizer.json")
+        try FileManager.default.copyItem(at: tokenizer, to: selected.files.tokenizer)
+        let engine = TranscriptionEngine()
+        await #expect(throws: TranscriptionEngineError.vocabularyMismatch(tokenizer: 51866, model: 51865)) {
+            try await engine.pipeline(for: selected, settings: .init(modelsDirectory: folder, concurrentChunkCount: 4))
+        }
+        #expect(await !engine.isLoaded)
+    }
+
     @Test func invalidMLXHeadCountFailsBeforeAllocatingTheModel() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let selected = try model()

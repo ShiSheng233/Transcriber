@@ -1,6 +1,7 @@
 import ArgumentParser
 import AudioFeatures
 import Foundation
+import JobQueue
 import TranscriberCore
 import WhisperDecoding
 import WhisperMLX
@@ -35,17 +36,17 @@ struct DecodeWindowCommand: ParsableCommand {
         guard let tokenizerURL = tokenizer.map({ URL(fileURLWithPath: $0) }) ?? path.tokenizer else {
             throw ValidationError("Cannot find tokenizer.json. Specify --tokenizer explicitly.")
         }
+        let configuration = try WhisperMLXConfiguration.load(from: path.directory)
+        let whisperTokenizer = try TranscriptionEngine.whisperTokenizer(
+            at: tokenizerURL, matching: configuration, languageCode: settings.languageCode
+        )
         let data = try Data(contentsOf: URL(fileURLWithPath: samplesPath))
         let sampleSize = MemoryLayout<Float>.stride
         guard data.count.isMultiple(of: sampleSize), data.count >= LogMelSpectrogram.minimumWholeSignalSampleCount * sampleSize else {
             throw ValidationError("Expected at least \(LogMelSpectrogram.minimumWholeSignalSampleCount) complete float32 samples")
         }
         let samples = data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
-        let whisperTokenizer = try WhisperTokenizer(contentsOf: tokenizerURL)
-        let backend = try WhisperMLXBackend(modelDirectory: path.directory)
-        guard whisperTokenizer.vocabularySize == backend.vocabularySize else {
-            throw ValidationError("Tokenizer vocabulary (\(whisperTokenizer.vocabularySize)) does not match model (\(backend.vocabularySize))")
-        }
+        let backend = try WhisperMLXBackend(modelDirectory: path.directory, configuration: configuration)
         let features = LogMelSpectrogram(melBandCount: backend.melBandCount, framing: .wholeSignal).features(for: samples)
 
         let start = ContinuousClock.now

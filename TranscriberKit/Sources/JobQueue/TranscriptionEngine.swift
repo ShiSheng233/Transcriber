@@ -90,6 +90,23 @@ public actor TranscriptionEngine {
         }
     }
 
+    /// The command-line tools and the queue must agree on token IDs before
+    /// either loads model weights or allocates decoder slots.
+    package static func whisperTokenizer(
+        at url: URL, matching configuration: WhisperMLXConfiguration, languageCode: String? = nil
+    ) throws -> WhisperTokenizer {
+        let tokenizer = try WhisperTokenizer(contentsOf: url)
+        guard tokenizer.vocabularySize == configuration.vocabularySize else {
+            throw TranscriptionEngineError.vocabularyMismatch(
+                tokenizer: tokenizer.vocabularySize, model: configuration.vocabularySize
+            )
+        }
+        if let languageCode, tokenizer.specialTokens.language(languageCode) == nil {
+            throw WindowDecoderError.unknownLanguage(languageCode)
+        }
+        return tokenizer
+    }
+
     private static func makeWhisperPipeline(
         decoding: DecodingSettings, model: RecognitionModel, settings: EngineSettings, vadURL: URL
     ) throws -> TranscriptionPipeline {
@@ -100,12 +117,13 @@ public actor TranscriptionEngine {
             throw TranscriptionEngineError.missingModel(missing)
         }
         try Task.checkCancellation()
-        let backend = try WhisperMLXBackend(modelDirectory: directory)
+        let configuration = try WhisperMLXConfiguration.load(from: directory)
+        let tokenizer = try whisperTokenizer(
+            at: model.files.tokenizer, matching: configuration, languageCode: decoding.languageCode
+        )
         try Task.checkCancellation()
-        let tokenizer = try WhisperTokenizer(contentsOf: model.files.tokenizer)
-        guard tokenizer.vocabularySize == backend.vocabularySize else {
-            throw TranscriptionEngineError.vocabularyMismatch(tokenizer: tokenizer.vocabularySize, model: backend.vocabularySize)
-        }
+        let backend = try WhisperMLXBackend(modelDirectory: directory, configuration: configuration)
+        try Task.checkCancellation()
         let decoder = FallbackDecoder(windowDecoder: WindowDecoder(
             tokenizer: tokenizer, settings: decoding
         ))

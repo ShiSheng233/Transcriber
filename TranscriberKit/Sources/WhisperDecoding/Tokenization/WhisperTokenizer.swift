@@ -12,30 +12,72 @@ public struct WhisperTokenizer: Sendable {
     /// The bytes of each regular token, indexed by id (all ids below `<|endoftext|>`).
     private let tokenBytes: [[UInt8]]
 
+    private struct Document: Decodable {
+        struct Model: Decodable {
+            let vocab: [String: Int]
+        }
+
+        struct AddedToken: Decodable {
+            let content: String
+            let id: Int
+        }
+
+        let model: Model
+        let addedTokens: [AddedToken]
+
+        enum CodingKeys: String, CodingKey {
+            case model
+            case addedTokens = "added_tokens"
+        }
+    }
+
     public init(contentsOf url: URL) throws(WhisperTokenizerError) {
-        guard
-            let data = try? Data(contentsOf: url),
-            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let model = root["model"] as? [String: Any],
-            let vocabulary = model["vocab"] as? [String: Int],
-            let addedTokenEntries = root["added_tokens"] as? [[String: Any]]
-        else {
+        guard let data = try? Data(contentsOf: url),
+              let document = try? JSONDecoder().decode(Document.self, from: data) else {
             throw .unreadableFile(url)
         }
+        let vocabulary = document.model.vocab
         var addedTokens: [String: Int] = [:]
-        for entry in addedTokenEntries {
-            if let content = entry["content"] as? String, let id = entry["id"] as? Int {
-                addedTokens[content] = id
-            }
+        for entry in document.addedTokens {
+            guard !entry.content.isEmpty,
+                  addedTokens.updateValue(entry.id, forKey: entry.content) == nil else { throw .invalidVocabulary }
         }
 
         let specialTokens = try WhisperSpecialTokens(addedTokens: addedTokens)
+        // Never size a buffer from an unchecked ID. The regular tokens fill
+        // [0, EOT), followed by a dense suffix of special tokens and timestamps.
+        let regularCount = specialTokens.endOfText
+        guard regularCount <= vocabulary.count else { throw .invalidVocabulary }
+        let vocabularySize = regularCount + addedTokens.count
+        guard vocabularySize <= Int32.max,
+              addedTokens.values.allSatisfy((regularCount..<vocabularySize).contains),
+              Set(addedTokens.values).count == addedTokens.count else { throw .invalidVocabulary }
+
+        let timestampBegin = specialTokens.timestampBegin
+        guard timestampBegin < vocabularySize else { throw .missingSpecialToken("<|0.00|>") }
+        for id in timestampBegin..<vocabularySize {
+            let time = Double(id - timestampBegin) * TimestampSegmenter.timePrecision
+            guard addedTokens[String(format: "<|%.2f|>", time)] == id else { throw .invalidTimestamps }
+        }
         guard let spaceToken = vocabulary["Ġ"] else {
             throw .missingSpecialToken("Ġ")
         }
         let unicodeToByte = ByteLevelAlphabet.unicodeToByte
-        var tokenBytes = [[UInt8]](repeating: [], count: specialTokens.endOfText)
-        for (token, id) in vocabulary where id < specialTokens.endOfText {
+        var tokenBytes = [[UInt8]](repeating: [], count: regularCount)
+        // The standard vocabulary has an empty token just before EOT.
+        // Its empty byte array must not be mistaken for an unassigned ID.
+        var assigned = [Bool](repeating: false, count: regularCount)
+        for (token, id) in vocabulary {
+            // ChickenRice also lists EOT in model.vocab. Only an identical
+            // token/ID pair may occur in both sections.
+            if let addedID = addedTokens[token] {
+                guard id == addedID else { throw .invalidVocabulary }
+                continue
+            }
+            guard tokenBytes.indices.contains(id), !assigned[id] else {
+                throw .invalidVocabulary
+            }
+            assigned[id] = true
             var bytes: [UInt8] = []
             for character in token {
                 guard let byte = unicodeToByte[character] else {
@@ -45,10 +87,11 @@ public struct WhisperTokenizer: Sendable {
             }
             tokenBytes[id] = bytes
         }
+        guard spaceToken < regularCount, !assigned.contains(false) else { throw .invalidVocabulary }
 
         self.specialTokens = specialTokens
         self.spaceToken = spaceToken
-        self.vocabularySize = max(vocabulary.count, (addedTokens.values.max() ?? 0) + 1)
+        self.vocabularySize = vocabularySize
         self.tokenBytes = tokenBytes
     }
 

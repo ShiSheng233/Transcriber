@@ -41,8 +41,12 @@ public final class WhisperMLXBackend: WhisperBackend, @unchecked Sendable {
     private let slotLock = NSCondition()
     private var freeSlots: [Int]
 
-    public init(modelDirectory: URL) throws {
-        let configuration = try WhisperMLXConfiguration.load(from: modelDirectory)
+    public convenience init(modelDirectory: URL) throws {
+        try self.init(modelDirectory: modelDirectory, configuration: WhisperMLXConfiguration.load(from: modelDirectory))
+    }
+
+    /// Use the same dimensions that passed tokenizer preflight.
+    package init(modelDirectory: URL, configuration: WhisperMLXConfiguration) throws {
         let weightsURL = modelDirectory.appendingPathComponent("model.safetensors")
         guard FileManager.default.fileExists(atPath: weightsURL.path) else {
             throw WhisperMLXError.missingWeights(weightsURL)

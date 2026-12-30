@@ -34,6 +34,14 @@ public struct WhisperSpecialTokens: Sendable, Equatable {
             self.noSpeech = try id("<|nocaptions|>")
         }
         noTimestamps = try id("<|notimestamps|>")
+        // Validate before forming ranges or adding one. MLX indexes the
+        // embedding table with signed 32-bit token IDs.
+        guard endOfText > 0, endOfText < startOfTranscript,
+              startOfTranscript < translate, translate < transcribe,
+              transcribe < startOfLanguageModel, startOfLanguageModel < startOfPrevious,
+              startOfPrevious < noSpeech, noSpeech < noTimestamps, noTimestamps < Int32.max else {
+            throw .invalidSpecialTokenOrder
+        }
         timestampBegin = noTimestamps + 1
         // Language tokens sit between <|startoftranscript|> and <|translate|>.
         let languageRange = (startOfTranscript + 1)..<translate
