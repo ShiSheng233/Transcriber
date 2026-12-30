@@ -112,7 +112,7 @@ final class JobQueueViewController: NSViewController {
 | 模块 | 入口 | 职责 | 对应原项目 |
 | --- | --- | --- | --- |
 | `MediaDecoding` | `MediaDecoder`、`VideoFrameReader` | FFmpeg 解码并用 libswresample 转 16 kHz mono s16 → float（见 §5.5）；也可按块交出采样，给只做汇总的调用方。`VideoFrameReader` 只读容器（不解码画面，FFmpeg 只编了音频解码器）：第一个视频流（跳过封面图）每个包的 pts（没有则 dts）和关键帧标记，时间从文件 `start_time` 起算（播放器的零点），排序去重即帧时间，可变帧率无需特殊处理。用 FFmpeg 而不是 AVFoundation：Matroska 也能读，和音频同一个 demuxer；要读完整个文件（SSD 上一部电影几秒） | `decode_audio` |
-| `AudioOverview` | `WaveformLoader`（actor）、`WaveformCache` | 编辑器的波形：每 10 ms 一个峰值与 RMS（vDSP 计算，每小时约 3 MB）。转写时用流水线已经解码好的音频顺手生成并写入磁盘缓存（`~/Library/Caches/<bundle>/Waveforms`，按文件路径 + 大小 + 修改时间索引，30 天未用删除），编辑器打开时先查内存、再查磁盘，都没有才边解码边汇总（不保留 PCM）；从响度找出比安静底噪高 12 dB 的声音段，供调时间吸附（是响度，不是语音模型）。`Spectrogram`：语谱图，每 20 ms 一列、32 ms Hann 窗 vDSP FFT，50 Hz–8 kHz 分成 128 个 mel 频带（与 Whisper 特征同一频率范围，低频的基频谐波和共振峰占大部分高度），每带一字节 dB（−100…0 dBFS，每小时约 23 MB）；只在第一次显示时计算（波形也缺时同一次解码一起算），可取消，写入同一磁盘缓存。`VideoFramesLoader`（actor）、`VideoFramesCache` 同样缓存视频帧时间与关键帧（`Caches/<bundle>/VideoFrames`，每小时 60 fps 约 2 MB），读取在 actor 外进行、随调用方取消；两个缓存共用 `MediaCacheFiles` 的命名与过期规则 | 新增 |
+| `AudioOverview` | `WaveformLoader`（actor）、`WaveformCache` | 编辑器的波形：每 10 ms 一个峰值与 RMS（vDSP 计算，每小时约 3 MB）。转写时用流水线已经解码好的音频顺手生成并写入磁盘缓存（`~/Library/Caches/<bundle>/Waveforms`，按规范路径、设备号、文件号、大小与修改时间索引，内存和磁盘共用同一版本，30 天未用删除），编辑器打开时先查内存、再查磁盘，都没有才边解码边汇总（不保留 PCM）；从响度找出比安静底噪高 12 dB 的声音段，供调时间吸附（是响度，不是语音模型）。`Spectrogram`：语谱图，每 20 ms 一列、32 ms Hann 窗 vDSP FFT，50 Hz–8 kHz 分成 128 个 mel 频带（与 Whisper 特征同一频率范围，低频的基频谐波和共振峰占大部分高度），每带一字节 dB（−100…0 dBFS，每小时约 23 MB）；只在第一次显示时计算（波形也缺时同一次解码一起算），可取消，写入同一磁盘缓存。`VideoFramesLoader`（actor）、`VideoFramesCache` 同样缓存视频帧时间与关键帧（`Caches/<bundle>/VideoFrames`，每小时 60 fps 约 2 MB），读取在 actor 外进行、随调用方取消；两个缓存共用 `MediaCacheFiles` 的命名与过期规则 | 新增 |
 | `AudioFeatures` | `LogMelSpectrogram` | vDSP 实现 Whisper 前端：VAD 用的 HF `WhisperFeatureExtractor` 版本，以及识别用的 faster-whisper `FeatureExtractor` 版本（填充与归一化范围不同） | `WhisperFeatureExtractor`, `feature_extractor.py` |
 | `SpeechDetection` | `VoiceActivityDetector` | ONNX Runtime 跑 ASMR VAD，`SpeechSegmenter` 实现带滞回的阈值分段 | `vad_manager.py` |
 | `WhisperDecoding` | `WhisperBackend`（协议）、`WindowTranscriber` | 与后端无关的解码：prompt、no_speech、逐步 logits 处理、采样、温度回退、时间戳分段、seek 循环、分词器（见 §5.1–5.3） | CTranslate2 `whisper.cc` / `decoding.cc` + faster-whisper `transcribe.py` |
@@ -176,6 +176,8 @@ mlx-whisper 是 OpenAI `whisper/decoding.py`、`transcribe.py` 的近乎逐行�
 | best_of | 温度 > 0 时 5 条全词表采样，取归一化分数最高者 | 同思路 |
 | 最大长度 | 224 步 | 224 |
 | 回退失败时 | 在压缩比合格的结果中取 avg_logprob 最高者 | 取最后一次 |
+
+**解码缓存。** 两个 Whisper 后端在同一窗口内复用提示词的 KV 前缀、首步 logits 和无语音概率，采样与温度回退只重写后缀。时间戳检查后若掩码未变，复用其 log-softmax。每次生成 token 和温度回退都检查取消。MLX 在写入解码器 KV 缓存时缩放 K，Q 仍在每步缩放，保持精确 softmax 和固定四槽形状。只拷贝本步实际请求的 logits 行。
 
 ### 5.3 两个后端的 Phase 0 风险
 
@@ -251,7 +253,7 @@ Qwen3-ASR 也使用这条 VAD 分组路径。`make qwen-asr-models` 下载
 `jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame` 固定版本的 BF16 推理文件。
 `files.qwen3_asr` 指向模型目录，App 和 CLI 通过 MLX Audio Swift 逐组转写。
 每组文本按 VAD 分组的起止时间对齐，日文原文可接现有的 LLM 翻译步骤。
-MLX Swift 0.33.0 包含 [MLX #4622](https://github.com/ml-explore/mlx/pull/4622)，
+MLX Swift 0.33.1（内嵌 MLX 0.32.5）包含 [MLX #4622](https://github.com/ml-explore/mlx/pull/4622)，
 修复标量索引的 `Gather` 将空形状或步幅元数据传给 Metal `setBytes` 时触发的 API Validation 断言。
 
 `make cohere-transcribe-models` 下载 [Cohere Transcribe 2.0 BF16](https://huggingface.co/mlx-community/cohere-transcribe-2.0-bf16)。App 和 CLI 默认自动识别语言，使用 `clean` 模式。短语音自动检测语言容易出错，已知语种时可在 `model.json` 指定 `language`，例如 `ja` 或 `zh`。
@@ -290,9 +292,15 @@ queued → loadingModel → decodingAudio → detectingSpeech → transcribing(p
 
 **活动日志**：`JobQueue.logs()` 先重放历史再推送新条目（模型载入的引擎/权重/大小/耗时、音频时长、VAD 语音段、每个 chunk、合并、速度、LLM 批次、写出的文件、失败）。管线进度按顺序处理完才继续，日志不会乱序。App 侧边栏底部是状态栏（正在进行的步骤和进度、队列位置、日志按钮；空闲时只显示列表和横幅没有显示的最后一步警告或错误，否则留空），Window ▸ Activity（⌥⌘L）显示完整日志：顶部是正在进行的步骤和进度，下面按文件分组列出条目；工具栏可切换范围（All / Steps / Issues）、搜索、复制和清空。滚到底部时跟随新条目，向上翻看时停住，用 Latest 按钮回到最新。
 
-**两条线**：识别一次只跑一个文件（已经占满 GPU）；识别完、需要 LLM 的文件交给另一条线，LLM 步骤按顺序一次一个，与下一个文件的识别同时进行。还有文件等着识别时模型保持加载，没有了才卸载（下一个文件约 0.5 s 重新加载）。编辑器里的“重新转写”与队列的识别共用同一把锁，不会同时抢 GPU。停止会把两条线上的任务都放回队列（LLM 已完成的批次在缓存里，重跑不再花钱）；取消只作用于那一个文件，无论它在哪条线上。
+**识别和翻译独立调度。** 默认一次识别一份媒体。Settings › General › Performance 中打开 **Transcribe two files at once** 后，两份使用同一个 Whisper 模型和同一引擎配置的文件可共用加载的模型。需要 Chunks at once 至少为 2、当前文件音频解码完成、下一个文件预读成功，且没有编辑器在等待重新转写。两个文件共享一个先进先出的分块额度，MLX 最多使用 4 个槽。不会在忙着处理两份文件时预读第三份。不同模型、单分块、预读失败或超过预算时保持逐文件处理。双文件需要额外的音频和 VAD 内存。编辑器重新转写与队列共用识别门，退出时取消任务并等待模型释放。
 
-队列在工作期间用 FFmpeg 预解码下一份媒体，追加、移除或取消任务时重新选择预读文件。30 分钟以内的音频放在内存，长音频和未知时长音频写入临时文件，最多 8 小时且不超过可用磁盘空间的一半。超过预算、源文件变化或预读失败时，轮到任务再正常解码。停止队列会取消预读。
+**语言模型。** 已就绪的字幕可以先于仍在转写的媒体进入空闲的翻译通道。整文件翻译一次一个文件，编辑器请求与批量任务共享 4 个请求额度。新入队和重试的文件绑定当次配置，未指定新配置的运行中追加不会沿用旧服务。单项翻译或重试不会启动先前暂停的其他文件。显式 Start 使用当前设置启动整个队列。打开过的字幕优先用未保存的编辑快照，编辑器已空时不发送磁盘内容。移除文件或退出会取消相应编辑请求。
+
+**恢复和导出。** Stop 后，如果文件版本、模型与识别参数未变，已经识别完、还在等待或执行语言模型步骤的文件可复用内存中的原始字幕和语音段。显式重转写会使这份结果失效。导出前整体预留所有格式的路径，后台串行写入。已经交给写入线程的事务会完成或回滚，不能中途取消。
+
+**读盘和预读。** 文件夹导入在后台按目录建一次索引。FFmpeg 提前解码下一份媒体，只保留一个等待槽。已知时长不超过 30 分钟时保留内存中的 Float 音频。更长或时长未知时用系统临时目录内的匿名文件保存 16 kHz 单声道 Int16，最多 8 小时且不超过可用空间的一半。取用时按原比例还原到完整的 Float 数组。输入文件版本不符、预读失败或超限时走普通解码。Stop 会取消预读。
+
+对外置盘按挂载源安排大范围媒体扫描，可辨认的同一 disk 的不同分区共用一个名额。无法判定内部卷时也按此规则排队。重新识别选区优先于普通读取、预览分析和预读，并可中断低优先级预读。调用方取消后可先返回，工作线程退出才交还名额。该限制只覆盖本应用调度的 FFmpeg 读任务，不限制系统播放器。空间分析等到时间轴完成且稳定才运行。
 
 关闭主窗口会保留任务和未保存的编辑。点击 Dock 图标或选择 Window › Show Main Window 可重新打开，退出应用时才会提示保存；有文件正在处理时退出还会再确认一次。关闭主窗口会暂停播放。活动窗口默认显示全部条目。
 
@@ -386,7 +394,28 @@ chunk 之间相互独立，并行处理不影响结果；温度回退的随机�
 | MLX | 1 | 19.4× | 36.2× | 3.4 GB |
 | MLX | 4 | 23.0× | 40.6× | 3.4 GB |
 
-结论：目前默认 whisper.cpp（更快）；MLX 与原版最接近、内存最低，但多个任务的 GPU 工作会被串行化，需要真正的跨 chunk batch 才能发挥优势。实现 batch 后重新测，再定默认后端。Metal flash attention 不做适配：其 kernel 中 Q/K/V 为 f16，精度设置对它无效，开启后在 bf16 下也没有提速。
+上表的 MLX 数据早于跨块合批。whisper.cpp 保持 4 路默认值，Metal flash attention 仍然关闭，以免改变时间戳。
+
+### 9.3 whisper-ja 合批与 KV 缓存复测
+
+2026-12-30，M5 Max / 64 GB，macOS 27.3，Xcode 27.3，Release CLI，mlx-swift 0.33.1，whisper.cpp v1.9.5 Metal。两端均使用原始 f16。每个进程按短、长、短、长顺序处理文件，交换后端顺序复测一次。表格取各进程首次短样本预热之后的实时倍数中位数，时间包含解码、VAD、识别和后处理。进程峰值由 `/usr/bin/time -l` 的 peak memory footprint 取得。
+
+| 后端，4 路分块 | 64.4 秒，3 块 | 322 秒，13 块 | 进程峰值 |
+|---|---:|---:|---:|
+| whisper.cpp | 33.0× | 39.2× | 6.44 GB |
+| MLX | 39.3× | 47.6× | 6.92 GB |
+
+两端在同一输入上写出的 SRT 逐字节一致。长样本只是现有语音合成夹具重复五遍，不能代替自然长片、低内存设备或外置硬盘的测试。这里测的是单文件内部合批，双文件另用队列测试检查重叠、独立输出、取消和共享并发上限。
+
+同一台机器上的补充对照，每个组合连续处理 64.4 秒样本四次，首遍预热，后三次取中位数。
+
+| 模型与分块数 | whisper.cpp Metal | MLX | 两个后端的 SRT |
+|---|---:|---:|---|
+| whisper-ja，1 路 | 24.2× | 23.7× | 一致 |
+| anime-whisper，4 路 | 26.6× | 49.7× | 一致 |
+| ChickenRice，4 路 | 16.0× | 9.5× | 均为 10 条，文字有差异 |
+
+单路 whisper-ja 的进程峰值为 4.49 GB 和 6.08 GB。MLX 的解码帧固定使用四槽，降低分块并发数并不会按比例缩小 KV 缓存。各模型执行不同任务，表格仅用于同行比较。
 
 单窗口对照（`transcriber-cli decode-window` 对 `capture_faster_whisper_windows.py`）：avg_logprob −0.5850 对 −0.5849，前 7 个 token（含 1.44 s 初始时间戳）完全相同。
 
@@ -402,7 +431,7 @@ chunk 之间相互独立，并行处理不影响结果；温度回退的随机�
 6. 基准 B：mlx-whisper Python 原型（模型已就绪并冒烟通过）。
 7. ✅ `WhisperDecoding`：分词器、CTranslate2 逐步 logits 处理、采样、回退、分段、seek、VAD 时间映射；whisper.cpp 后端；`TranscriptionPipeline` 端到端可用（`transcriber-cli transcribe`）。
 8. ✅ `WhisperMLX` 后端：mlx-audio-swift 的层都是 internal，无法接入我们的解码循环，因此自己移植 mlx-whisper 的 `whisper.py`（权重命名一致）。跨 chunk batch 解码已完成（`DecoderSlotBatch` + `BatchingCoordinator`：并发会话的单步解码在 2 ms 内凑齐后合成一次前向，固定 4 行以保证结果不随并发变化）。设置 › General › Engine 选 MLX 即启用。
-9. ✅ 性能：whisper.cpp 4 路并行 chunk 为默认（§9.2）。MLX batch 已完成，§9.2 的 MLX 数字是合批之前测的，待用 release 编译复测后再定默认后端。
+9. ✅ 性能：whisper.cpp 4 路并行 chunk 为默认（§9.2）。MLX 合批与 KV 缓存后的 whisper-ja 实测见 §9.3。
 
 ### Phase 1：完整链路（CLI 可用）
 
@@ -422,9 +451,9 @@ JobQueue、JobDetail 预览、Settings（含后端和 Cohere 语言选择）、M
 
 - **模式由模型配置的 `llm_mode` 决定**：polish（海南鸡中文）→ 润色；translate（whisper-ja / anime-whisper 日文）→ 翻译到目标语言（默认简体中文），可选双语（译文在上、原文在下）。
 - **双语字幕在导出时合成**：任务里的字幕只存译文，原文存在 `linesBeforeLanguageModel`（打开校对时是改正后的日文），`Job.writesOriginalLines` 记录这次翻译是否要双语。写文件（完成时和编辑后保存）时按时间找回每行原文（`SubtitleSources`），由 `SubtitleRenderer.render(_:as:originals:)` 按格式排版：SRT/VTT/TXT 是同一条里的第二行；ASS 用较小的灰色 `Original` 样式（`\N{\rOriginal}`）；LRC 用同一时间戳再写一行（歌词播放器会一起显示，原文里的换行变成空格）。没有原文或原文与译文相同的行不重复。这样编辑器不会把原文当成译文的一部分，改时间、拆分合并后原文也能跟上。polish 模式不出双语。CLI：`transcribe --llm-bilingual`、`translate --bilingual`。
-- **OpenAI 兼容 API**。MacPaw/OpenAI 构建聊天请求，OpenAI 端点使用 SDK 流式客户端和模型列表。其他端点使用 URLSession 兼容简化的 SSE、普通 JSON、HTTP 状态码和 OpenRouter 参数。服务拒绝结构化输出时依次尝试 `json_schema`、`json_object` 和纯提示词，记住成功的模式。各服务的 key 分别存入 Keychain。
+- **OpenAI 兼容 API**。MacPaw/OpenAI 构建聊天请求，URLSession 处理 SSE、普通 JSON、模型列表、HTTP 状态码和 OpenRouter 参数。服务拒绝结构化输出时依次尝试 `json_schema`、`json_object` 和纯提示词，记住成功的模式。各服务的 key 分别存入 Keychain。
 - **OpenRouter 专属**：`response_format` 严格 JSON Schema（`{lines: [{id, text}]}`）+ `provider.require_parameters`；模型列表实时拉取（只列支持 structured output 的模型，排除 `:batch`），不在代码里写死模型名；429/5xx 退避重试，401/402 给出明确提示。API key 存 Keychain。
-- **逐行对齐**。每批 20 行，前后各带 8 行上下文，翻译最多同时处理 4 个场景。流式回复中每个完整的字幕对象通过校验后即可预览。整批结束再更新完成数，仅重试缺失、空白或照抄带假名日文的未译行。最终结果覆盖预览，仍缺的行保留原文。
+- **逐行对齐**。每批 20 行，前后各带 8 行上下文。流式预览和最终解析共用思考标签过滤，未闭合的草稿不会进入字幕或新缓存。遇到空回复、SSE 或 JSON 损坏、缺行、空白或照抄带假名日文的未译行时，默认最多补救两次。已接受的行作为上下文，只重发待补的行。整批结束再更新进度，最终结果覆盖预览，仍缺的行保留原文。
 - **上下文带已写好的结果**：同一场景里批次按顺序发，上下文行除了原文还带 `output`（这一遍里模型已经为它写的校对、润色或译文），后面的批次与前面保持一致。不同场景并行，彼此看不到对方的结果。
 - **时间只读**：每行和每条上下文带 `start`/`end`（`分:秒.十分之一`），让模型看得出停顿、语速和位置（判断空白处编出来的话尤其需要）。回复格式里没有时间字段（严格模式下多写字段会被拒，宽松模式下被忽略），代码只替换每行的文本；模型若把时间写进文本开头而原文没有，会被去掉。所以 LLM 永远不会改动时间轴。
 - **缓存键**：模型 + 系统提示 + 本批的行与上下文（文本和时间）。不含滚动摘要和上下文的 `output`——它们取决于前面批次的回复，放进键里重跑就永远命中不了。时间在键里：改过时间的行（以及把它当上下文的批次）会重新请求。
