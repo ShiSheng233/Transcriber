@@ -10,8 +10,7 @@ public actor VideoFramesLoader {
 
     private let reader = VideoFrameReader()
     private let diskCache: VideoFramesCache?
-    private var memory: [URL: VideoFrames] = [:]
-    private var recentURLs: [URL] = []
+    private var memory = RecentMedia<VideoFrames>(capacity: VideoFramesLoader.memoryCapacity)
 
     public init(diskCache: VideoFramesCache? = nil) {
         self.diskCache = diskCache
@@ -20,29 +19,23 @@ public actor VideoFramesLoader {
     /// `nil` when the file has no video. The file is read off the actor and
     /// the reading stops when the calling task is cancelled.
     public func frames(for url: URL) async throws -> VideoFrames? {
-        if let cached = memory[url] {
-            remember(cached, for: url)
+        let version = try await MediaRead.run { _ in MediaFileVersion(of: url) }
+        if let cached = memory.value(for: version) { return cached }
+        if let diskCache, let version,
+           let cached = try await MediaRead.run({ _ in diskCache.frames(for: url, version: version) }) {
+            memory.remember(cached, for: version)
             return cached
         }
-        guard let frames = try await MediaRead.run({ [reader, diskCache] read -> VideoFrames? in
-            if let cached = diskCache?.frames(for: url) { return cached }
+        let frames = try await MediaRead.run(for: url, priority: .analysis) { [reader, diskCache] read -> VideoFrames? in
             guard let frames = try reader.frames(at: url, read: read) else { return nil }
             try read.checkCancellation()
-            diskCache?.store(frames, for: url)
+            if let version {
+                diskCache?.store(frames, for: url, version: version)
+                guard MediaFileVersion(of: url) == version else { throw MediaCacheFiles.ReadError.sourceChanged }
+            }
             return frames
-        }) else {
-            return nil
         }
-        remember(frames, for: url)
+        if let frames { memory.remember(frames, for: version) }
         return frames
-    }
-
-    private func remember(_ frames: VideoFrames, for url: URL) {
-        memory[url] = frames
-        recentURLs.removeAll { $0 == url }
-        recentURLs.append(url)
-        if recentURLs.count > Self.memoryCapacity {
-            memory[recentURLs.removeFirst()] = nil
-        }
     }
 }

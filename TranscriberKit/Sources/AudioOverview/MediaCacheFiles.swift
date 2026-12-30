@@ -1,19 +1,16 @@
 import CryptoKit
 import Foundation
+import MediaDecoding
 
-/// How the disk caches name and expire their files: a media file is known by
-/// its path, size and modification date, so a changed file is read again.
+/// The memory and disk caches use the same version, including the identity
+/// of the file at the path. An atomic replacement can preserve size and mtime.
 enum MediaCacheFiles {
-    /// The cache file for `mediaURL` in `directory`; `nil` when the media
-    /// file cannot be found.
-    static func url(for mediaURL: URL, in directory: URL, fileExtension: String) -> URL? {
-        // Read fresh each time: URL resource values are cached per URL.
-        let attributes = try? FileManager.default.attributesOfItem(atPath: mediaURL.path)
-        guard let size = attributes?[.size] as? Int, let modified = attributes?[.modificationDate] as? Date else {
-            return nil
-        }
-        let identity = "\(mediaURL.standardizedFileURL.path)\n\(size)\n\(modified.timeIntervalSinceReferenceDate)"
-        let digest = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+    enum ReadError: Error {
+        case sourceChanged
+    }
+
+    private static func url(for version: MediaFileVersion, in directory: URL, fileExtension: String) -> URL {
+        let digest = SHA256.hash(data: Data(version.identity.utf8)).map { String(format: "%02x", $0) }.joined()
         return directory.appendingPathComponent(digest).appendingPathExtension(fileExtension)
     }
 
@@ -41,9 +38,24 @@ enum MediaCacheFiles {
     }
 
     /// A cache file's contents, touched on use so files in use do not expire.
-    static func read(_ file: URL) -> Data? {
-        guard let data = try? Data(contentsOf: file) else { return nil }
+    static func read<Value>(
+        for mediaURL: URL, version: MediaFileVersion, in directory: URL, fileExtension: String,
+        decode: (Data) -> Value?
+    ) -> Value? {
+        let file = url(for: version, in: directory, fileExtension: fileExtension)
+        guard let data = try? Data(contentsOf: file), let value = decode(data),
+              MediaFileVersion(of: mediaURL) == version else { return nil }
         try? FileManager.default.setAttributes([.modificationDate: Date.now], ofItemAtPath: file.path)
-        return data
+        return value
+    }
+
+    /// Publish only for the version that was analyzed. In particular, never
+    /// derive a new destination from the file now occupying the same path.
+    static func store(
+        _ data: Data, for mediaURL: URL, version: MediaFileVersion, in directory: URL, fileExtension: String
+    ) {
+        guard MediaFileVersion(of: mediaURL) == version else { return }
+        let file = url(for: version, in: directory, fileExtension: fileExtension)
+        try? data.write(to: file, options: .atomic)
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import MediaDecoding
 import TranscriberCore
 
 extension WaveformCache {
@@ -7,11 +8,23 @@ extension WaveformCache {
     private static let spectrogramFormatVersion: UInt32 = 2
 
     public func spectrogram(for mediaURL: URL) -> Spectrogram? {
-        contents(for: mediaURL, fileExtension: Self.spectrogramFileExtension).flatMap(Self.decodeSpectrogram)
+        guard let version = MediaFileVersion(of: mediaURL) else { return nil }
+        return spectrogram(for: mediaURL, version: version)
+    }
+
+    func spectrogram(for mediaURL: URL, version: MediaFileVersion) -> Spectrogram? {
+        MediaCacheFiles.read(for: mediaURL, version: version, in: directory,
+                             fileExtension: Self.spectrogramFileExtension, decode: Self.decodeSpectrogram)
     }
 
     public func store(_ spectrogram: Spectrogram, for mediaURL: URL) {
-        store(Self.encode(spectrogram), for: mediaURL, fileExtension: Self.spectrogramFileExtension)
+        guard let version = MediaFileVersion(of: mediaURL) else { return }
+        store(spectrogram, for: mediaURL, version: version)
+    }
+
+    func store(_ spectrogram: Spectrogram, for mediaURL: URL, version: MediaFileVersion) {
+        MediaCacheFiles.store(Self.encode(spectrogram), for: mediaURL, version: version,
+                              in: directory, fileExtension: Self.spectrogramFileExtension)
     }
 
     // MARK: Layout: version, sample count, column count, band count, levels (little-endian)

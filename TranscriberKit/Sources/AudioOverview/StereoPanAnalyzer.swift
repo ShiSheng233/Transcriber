@@ -16,10 +16,21 @@ public struct StereoPanAnalyzer: Sendable {
     }
 
     public func analyze(mediaAt url: URL, segments: [TimedText]) throws -> [TimedText] {
+        try analyze(mediaAt: url, segments: segments, read: MediaRead())
+    }
+
+    /// Use the same per-drive scheduler and cancellation path as frame scans.
+    public func analyzePreview(mediaAt url: URL, segments: [TimedText]) async throws -> [TimedText] {
+        try await MediaRead.run(for: url, priority: .analysis) { read in
+            try analyze(mediaAt: url, segments: segments, read: read)
+        }
+    }
+
+    private func analyze(mediaAt url: URL, segments: [TimedText], read: MediaRead) throws -> [TimedText] {
         guard !segments.isEmpty else { return segments }
         let decoder = MediaDecoder(timestampHandling: timestampHandling)
         var accumulator = CueAccumulator(segments: segments)
-        let isStereo = try decoder.decodeStereoAudio(at: url) { chunk in
+        let isStereo = try decoder.decodeStereoAudio(at: url, read: read, requireStereo: true) { chunk in
             accumulator.append(left: chunk.left, right: chunk.right)
         }
         guard isStereo else { return segments }
@@ -32,7 +43,7 @@ public struct StereoPanAnalyzer: Sendable {
         if !truncated.isEmpty {
             let tailCues = truncated.map { segments[$0] }
             var tail = CueAccumulator(segments: tailCues, sampleLimit: accumulator.sampleCount)
-            if try decoder.decodeStereoAudio(at: url, consume: { tail.append(left: $0.left, right: $0.right) }) {
+            if try decoder.decodeStereoAudio(at: url, read: read, requireStereo: true, consume: { tail.append(left: $0.left, right: $0.right) }) {
                 for (index, position) in zip(truncated, tail.apply(to: tailCues)) {
                     placed[index].spatialPlacement = position.spatialPlacement
                 }

@@ -1,9 +1,10 @@
 import Foundation
+import MediaDecoding
 import TranscriberCore
 
 /// Waveforms on disk, so a file transcribed once opens in timing mode at
 /// once, even after a relaunch. A waveform is found by the media file's
-/// path, size and modification date (`MediaCacheFiles`), so a changed file
+/// version (`MediaCacheFiles`), so a changed file
 /// is analyzed again. About 3 MB per hour of audio; spectrograms, kept
 /// beside them once shown (`WaveformCache+Spectrogram`), about 23 MB.
 public struct WaveformCache: Sendable {
@@ -15,7 +16,7 @@ public struct WaveformCache: Sendable {
     /// Bumped when the file layout or the decoded timeline changes; older files are ignored.
     private static let formatVersion: UInt32 = 2
 
-    private let directory: URL
+    let directory: URL
 
     /// Creates the folder if needed and deletes expired waveforms.
     public init(directory: URL, lifetime: Duration = Self.defaultLifetime) {
@@ -29,23 +30,23 @@ public struct WaveformCache: Sendable {
     }
 
     public func waveform(for mediaURL: URL) -> Waveform? {
-        contents(for: mediaURL, fileExtension: Self.fileExtension).flatMap(Self.decode)
+        guard let version = MediaFileVersion(of: mediaURL) else { return nil }
+        return waveform(for: mediaURL, version: version)
+    }
+
+    func waveform(for mediaURL: URL, version: MediaFileVersion) -> Waveform? {
+        MediaCacheFiles.read(for: mediaURL, version: version, in: directory,
+                             fileExtension: Self.fileExtension, decode: Self.decode)
     }
 
     public func store(_ waveform: Waveform, for mediaURL: URL) {
-        store(Self.encode(waveform), for: mediaURL, fileExtension: Self.fileExtension)
+        guard let version = MediaFileVersion(of: mediaURL) else { return }
+        store(waveform, for: mediaURL, version: version)
     }
 
-    // MARK: Files
-
-    /// What is stored for `mediaURL` under `fileExtension`.
-    func contents(for mediaURL: URL, fileExtension: String) -> Data? {
-        MediaCacheFiles.url(for: mediaURL, in: directory, fileExtension: fileExtension).flatMap(MediaCacheFiles.read)
-    }
-
-    func store(_ data: Data, for mediaURL: URL, fileExtension: String) {
-        guard let file = MediaCacheFiles.url(for: mediaURL, in: directory, fileExtension: fileExtension) else { return }
-        try? data.write(to: file, options: .atomic)
+    package func store(_ waveform: Waveform, for mediaURL: URL, version: MediaFileVersion) {
+        MediaCacheFiles.store(Self.encode(waveform), for: mediaURL, version: version,
+                              in: directory, fileExtension: Self.fileExtension)
     }
 
     // MARK: Layout: version, sample count, bin count, peaks, levels (little-endian)

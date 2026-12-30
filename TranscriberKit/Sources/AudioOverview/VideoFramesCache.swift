@@ -1,4 +1,5 @@
 import Foundation
+import MediaDecoding
 import TranscriberCore
 
 /// Video frame times on disk, so a film's keyframes are read once, even
@@ -26,19 +27,23 @@ public struct VideoFramesCache: Sendable {
     }
 
     public func frames(for mediaURL: URL) -> VideoFrames? {
-        guard let file = fileURL(for: mediaURL), let data = MediaCacheFiles.read(file) else {
-            return nil
-        }
-        return Self.decode(data)
+        guard let version = MediaFileVersion(of: mediaURL) else { return nil }
+        return frames(for: mediaURL, version: version)
+    }
+
+    func frames(for mediaURL: URL, version: MediaFileVersion) -> VideoFrames? {
+        MediaCacheFiles.read(for: mediaURL, version: version, in: directory,
+                             fileExtension: Self.fileExtension, decode: Self.decode)
     }
 
     public func store(_ frames: VideoFrames, for mediaURL: URL) {
-        guard let file = fileURL(for: mediaURL) else { return }
-        try? Self.encode(frames).write(to: file, options: .atomic)
+        guard let version = MediaFileVersion(of: mediaURL) else { return }
+        store(frames, for: mediaURL, version: version)
     }
 
-    private func fileURL(for mediaURL: URL) -> URL? {
-        MediaCacheFiles.url(for: mediaURL, in: directory, fileExtension: Self.fileExtension)
+    func store(_ frames: VideoFrames, for mediaURL: URL, version: MediaFileVersion) {
+        MediaCacheFiles.store(Self.encode(frames), for: mediaURL, version: version,
+                              in: directory, fileExtension: Self.fileExtension)
     }
 
     // MARK: Layout: version, frame count, keyframe count, frame times in samples, keyframe indices (little-endian)
