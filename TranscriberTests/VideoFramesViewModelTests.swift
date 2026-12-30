@@ -49,6 +49,17 @@ struct VideoFramesViewModelTests {
         #expect(videoFrames.keyframeBoundaries.isEmpty)
     }
 
+    @Test func anExplicitRequestBypassesAnAutomaticReadDelayForTheSameVideo() async throws {
+        let milliseconds = [0, 100, 140, 180, 480, 580]
+        try await video.write(frameMilliseconds: milliseconds, keyframeInterval: 3)
+        videoFrames.show(video.url, delay: .seconds(60))
+        videoFrames.show(video.url)
+        try await waitUntilRead()
+        let frames = try #require(videoFrames.frames)
+        #expect(frames.frameTimes == milliseconds.map { AudioTime(milliseconds: $0) })
+        #expect(frames.keyframes.first == 0)
+    }
+
     @Test func aMissingFileSaysTheFramesCouldNotBeRead() async throws {
         videoFrames.show(video.url)
         try await waitUntilRead()

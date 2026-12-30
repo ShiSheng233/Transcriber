@@ -10,7 +10,7 @@ import TranscriberCore
 @Observable
 final class VideoFramesViewModel {
     enum Availability: Equatable {
-        /// Neither the video nor the waveform is shown, so nothing is read.
+        /// Hidden, or postponed while the file is being processed.
         case notRead
         case reading
         case available(VideoFrames)
@@ -27,9 +27,14 @@ final class VideoFramesViewModel {
     @ObservationIgnored private let loader: VideoFramesLoader
     @ObservationIgnored private var loadedURL: URL?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var isDelayed = false
 
     init(loader: VideoFramesLoader) {
         self.loader = loader
+    }
+
+    deinit {
+        loadTask?.cancel()
     }
 
     var frames: VideoFrames? {
@@ -65,24 +70,36 @@ final class VideoFramesViewModel {
     }
 
     /// Reads `url`'s frames unless they are already shown; `nil` forgets them.
-    func show(_ url: URL?) {
-        guard url != loadedURL else { return }
+    func show(_ url: URL?, audioOnly: Bool = false, delay: Duration = .zero) {
+        guard url != loadedURL || (isDelayed && delay == .zero) else { return }
         loadTask?.cancel()
+        loadTask = nil
+        isDelayed = false
         loadedURL = url
         keyframeBoundaries = []
         guard let url else {
             availability = .notRead
             return
         }
+        guard !audioOnly else {
+            availability = .noVideo
+            return
+        }
         availability = .reading
-        loadTask = Task { [loader] in
+        isDelayed = delay > .zero
+        loadTask = Task { [weak self, loader] in
+            if delay > .zero {
+                do { try await Task.sleep(for: delay) } catch { return }
+                self?.isDelayed = false
+            }
+            guard !Task.isCancelled else { return }
             let result: Availability
             do {
                 result = try await loader.frames(for: url).map(Availability.available) ?? .noVideo
             } catch {
                 result = .failed
             }
-            guard !Task.isCancelled, loadedURL == url else { return }
+            guard !Task.isCancelled, let self, loadedURL == url else { return }
             if case .available(let frames) = result {
                 keyframeBoundaries = frames.keyframes.map(frames.startTime(ofFrame:))
             }

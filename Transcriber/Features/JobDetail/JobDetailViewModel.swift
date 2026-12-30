@@ -26,6 +26,10 @@ final class JobDetailViewModel {
     private static let playerVolumeKey = "PlayerVolume"
     private static let playerMutedKey = "PlayerMuted"
     private static let audioExtensions: Set<String> = ["mp3", "wav", "flac", "m4a", "aac", "ogg", "opus", "wma"]
+    /// Give the player first access to a newly selected file. Opening the
+    /// timing tools bypasses this delay and requests the frame index now.
+    private static let frameReadDelay = Duration.milliseconds(250)
+    private static let spatialAnalysisDelay = Duration.milliseconds(500)
     private let userDefaults: UserDefaults
 
     let editor: SubtitleEditorViewModel
@@ -60,6 +64,7 @@ final class JobDetailViewModel {
     }
 
     private var spatialPlacements: [CueTime: SpatialPlacement] = [:]
+    @ObservationIgnored private var hasFinalTimeline = false
     @ObservationIgnored private var spatialAnalysisURL: URL?
     @ObservationIgnored private var spatialAnalysisTimes: [CueTime] = []
     @ObservationIgnored private(set) var spatialAnalysisTask: Task<Void, Never>?
@@ -176,28 +181,22 @@ final class JobDetailViewModel {
     }
 
     private func updateSpatialAnalysis() {
-        let url = isSpatialStageEnabled && showsVideo && !editor.lines.isEmpty ? mediaURL : nil
+        // Recognition and translation publish provisional lines as they go.
+        // A spatial pass reads the entire audio track, so wait for final cues.
+        let url = hasFinalTimeline && isSpatialStageEnabled && showsVideo && !editor.lines.isEmpty ? mediaURL : nil
         let lines = url == nil ? [] : editor.lines
-        let times = lines.map(CueTime.init)
-        guard url != spatialAnalysisURL || times != spatialAnalysisTimes else { return }
+        guard url != spatialAnalysisURL || !lines.elementsEqual(spatialAnalysisTimes, by: { CueTime($0) == $1 }) else { return }
         spatialAnalysisTask?.cancel()
         spatialAnalysisTask = nil
         if url != spatialAnalysisURL { spatialPlacements = [:] }
         spatialAnalysisURL = url
-        spatialAnalysisTimes = times
+        spatialAnalysisTimes = lines.map(CueTime.init)
         guard let url else { return }
 
         spatialAnalysisTask = Task { [weak self] in
-            guard !Task.isCancelled else { return }
-            let worker = Task.detached(priority: .utility) {
-                try StereoPanAnalyzer().analyze(mediaAt: url, segments: lines)
-            }
-            let result = await withTaskCancellationHandler {
-                await worker.result
-            } onCancel: {
-                worker.cancel()
-            }
-            guard !Task.isCancelled, let self, case .success(let placed) = result else { return }
+            do { try await Task.sleep(for: Self.spatialAnalysisDelay) } catch { return }
+            guard let placed = try? await StereoPanAnalyzer().analyzePreview(mediaAt: url, segments: lines),
+                  !Task.isCancelled, let self else { return }
             var placements: [CueTime: SpatialPlacement] = [:]
             for cue in placed {
                 if let placement = cue.spatialPlacement { placements[CueTime(cue)] = placement }
@@ -209,6 +208,7 @@ final class JobDetailViewModel {
     func toggleEditingTools() {
         showsEditingTools.toggle()
         userDefaults.set(showsEditingTools, forKey: Self.editingToolsKey)
+        updateVideoFrames()
     }
 
     func toggleTimingMode() {
@@ -243,20 +243,29 @@ final class JobDetailViewModel {
         userDefaults.set(checks, forKey: Self.spellingWhileTypingKey)
     }
 
-    /// What timing reads from the media: the waveform in timing mode, the
-    /// video's frames whenever the video or the waveform is shown.
+    /// What timing reads from the media while the player is visible.
     private func updateLoadedMedia() {
         if playerURL == nil { editor.resetPlayback() }
         if !showsWaveform { editor.cancelTimingPreview() }
         waveform.show(showsWaveform ? mediaURL : nil)
-        videoFrames.show(showsPlayerArea ? mediaURL : nil)
+        updateVideoFrames()
         updateSpatialAnalysis()
+    }
+
+    private func updateVideoFrames() {
+        let needsFrames = showsWaveform || showsEditingTools
+        let url = needsFrames || hasFinalTimeline || isAudioOnly ? playerURL : nil
+        videoFrames.show(url, audioOnly: isAudioOnly, delay: needsFrames ? .zero : Self.frameReadDelay)
     }
 
     /// Why keyframe snapping and frame alignment are unavailable; `nil` when
     /// the video's frames are known.
     var videoFramesUnavailableReason: String? {
-        mediaURL == nil ? String(localized: "These subtitles have no video.") : videoFrames.unavailableReason
+        guard mediaURL != nil else { return String(localized: "These subtitles have no video.") }
+        if showsPlayerArea, videoFrames.availability == .notRead {
+            return String(localized: "Show Editing Tools or turn on Timing Mode to load keyframes before processing finishes.")
+        }
+        return videoFrames.unavailableReason
     }
 
     /// The video frame on screen at `time`; `nil` until the frames are known.
@@ -308,6 +317,7 @@ final class JobDetailViewModel {
     ///   spell checker (see `SpellingLanguage`); nil when unknown.
     func show(_ job: Job?, subtitleLanguage: String? = nil) {
         hasSelection = job != nil
+        hasFinalTimeline = job?.status.isFinished == true
         editor.setSpellingLanguage(subtitleLanguage)
         guard let job else {
             shownJobID = nil
@@ -331,6 +341,7 @@ final class JobDetailViewModel {
             updateLoadedMedia()
         } else {
             editor.follow(job.segments, originalLines: job.linesBeforeLanguageModel, isEditable: isEditable)
+            updateVideoFrames()
             updateSpatialAnalysis()
         }
         waveform.setSpeechSpans(job.speechSpans)

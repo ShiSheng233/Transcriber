@@ -138,6 +138,31 @@ final class JobDetailViewModelTests {
         #expect(detail.spatialAnalysisTask == nil)
     }
 
+    @Test func spatialAnalysisWaitsForFinalCuesAndRestartsOnlyForTimingChanges() throws {
+        let detail = makeViewModel()
+        detail.toggleSpatialStage()
+        var job = Self.editingJob()
+        job.status = .transcribing(completedChunks: 1, totalChunks: 3)
+        detail.show(job)
+        #expect(detail.spatialAnalysisTask == nil)
+        job.status = .refining(completedBatches: 1, totalBatches: 2)
+        detail.show(job)
+        #expect(detail.spatialAnalysisTask == nil)
+        job.status = .completed
+        detail.show(job)
+        let initial = try #require(detail.spatialAnalysisTask)
+        detail.editor.select([0])
+        detail.editor.setText("edited")
+        #expect(detail.spatialAnalysisTask == initial)
+        detail.editor.shift(byMilliseconds: 100)
+        #expect(initial.isCancelled)
+        let shifted = try #require(detail.spatialAnalysisTask)
+        detail.editor.shift(byMilliseconds: 100)
+        #expect(shifted.isCancelled)
+        detail.show(nil)
+        #expect(detail.spatialAnalysisTask == nil)
+    }
+
     @Test func playerVolumeAndMuteAreRemembered() {
         makeViewModel().setPlayerVolume(0.25, isMuted: true)
         let relaunched = makeViewModel()
@@ -191,6 +216,24 @@ final class JobDetailViewModelTests {
         detail.show(Self.editingJob(mediaURL: nil))
         #expect(detail.videoFrames.availability == .notRead)
         #expect(detail.videoFramesUnavailableReason == "These subtitles have no video.")
+    }
+
+    @Test func automaticFrameReadsWaitForProcessingUnlessTimingToolsAreShown() {
+        let detail = makeViewModel()
+        var job = Self.editingJob()
+        job.status = .decodingAudio
+        detail.show(job)
+        #expect(detail.videoFrames.availability == .notRead)
+        detail.toggleEditingTools()
+        #expect(detail.videoFrames.availability == .reading)
+        detail.toggleEditingTools()
+        #expect(detail.videoFrames.availability == .notRead)
+        job.status = .completed
+        detail.show(job)
+        #expect(detail.videoFrames.availability == .reading)
+        detail.show(Self.editingJob(mediaURL: URL(filePath: "/nonexistent/TranscriberTests/song.wav")))
+        #expect(detail.videoFrames.availability == .noVideo)
+        #expect(detail.videoFramesUnavailableReason == "This file has no video.")
     }
 
     @Test func editsToTheShownJobAreReportedWithItsID() {
@@ -290,19 +333,26 @@ final class JobDetailViewModelTests {
     }
 
     @Test func stepsThroughAVariableFrameRateVideosOwnFrames() async throws {
-        let video = TestVideoFile()
-        // Frames held for 100, 40, 40, 300 and 100 ms; a keyframe every third.
-        try await video.write(frameMilliseconds: [0, 100, 140, 180, 480, 580], keyframeInterval: 3)
-        let detail = makeViewModel()
+        // H.264's maximum keyframe interval does not guarantee which frames
+        // are keyframes. Use an exact index here and test real reads separately.
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = VideoFramesCache(directory: directory)
+        let video = directory.appendingPathComponent("variable.mov")
+        try Data().write(to: video)
+        let ms = { AudioTime(milliseconds: $0) }
+        let frames = try #require(VideoFrames(frameTimes: [0, 100, 140, 180, 480, 580].map(ms), keyframeTimes: [.zero, ms(180)]))
+        cache.store(frames, for: video)
+        let detail = JobDetailViewModel(userDefaults: defaults, waveformLoader: loader, videoFramesLoader: VideoFramesLoader(diskCache: cache))
         #expect(detail.frameNumber(at: .zero) == nil)
         #expect(detail.frameTime(.nextFrame, from: .zero) == nil)
-        detail.show(Self.editingJob(mediaURL: video.url))
+        detail.show(Self.editingJob(mediaURL: video))
         let deadline = ContinuousClock.now + .seconds(10)
-        while detail.videoFrames.frames == nil {
+        while detail.videoFrames.availability == .reading {
             try #require(ContinuousClock.now < deadline, "the frames were never read")
             try await Task.sleep(for: .milliseconds(10))
         }
-        let ms = { AudioTime(milliseconds: $0) }
+        try #require(detail.videoFrames.frames == frames)
 
         #expect(detail.frameNumber(at: ms(479)) == 3)
         #expect(detail.frameTime(.nextFrame, from: ms(180)) == ms(480))
