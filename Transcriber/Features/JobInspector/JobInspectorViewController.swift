@@ -140,7 +140,6 @@ final class JobInspectorViewController: NSViewController {
 
     /// No file selected: what the whole queue can do next.
     private func renderQueue() {
-        let jobs = queue.jobs
         header.isHidden = false
         iconView.image = NSImage(systemSymbolName: "tray.full", accessibilityDescription: nil)
         nameLabel.stringValue = String(localized: "Queue")
