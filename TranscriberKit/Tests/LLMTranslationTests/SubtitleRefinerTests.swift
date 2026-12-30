@@ -83,6 +83,55 @@ struct SubtitleRefinerTests {
         #expect(model.recordedRequests.count == 2)
     }
 
+    @Test func repairsAMissingLineTwiceAndCachesAllThreeReplies() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = StubModel { lines, attempt in
+            switch attempt {
+            case 1: lines.dropLast(2).map { ($0.id, "[0:00.0] 10:30 meeting") }
+            case 2: [(0, "do not replace"), (18, "second reply")]
+            default: lines.map { ($0.id, "third reply") }
+            }
+        }
+        let refiner = SubtitleRefiner(
+            client: model, configuration: .init(model: "test/model"), cache: LLMReplyCache(directory: directory)
+        )
+        let input = Self.segments(20)
+        let first = try await refiner.refine(input, job: .polishChinese)
+        #expect(first.segments.map(\.text) == Array(repeating: "10:30 meeting", count: 18) + ["second reply", "third reply"])
+        let requestedIDs = try model.recordedRequests.map { messages in
+            let payload = try JSONSerialization.jsonObject(with: Data(messages[1].content.utf8)) as? [String: Any]
+            return (payload?["lines"] as? [[String: Any]])?.compactMap { $0["id"] as? Int }
+        }
+        #expect(requestedIDs == [Array(0..<20), [18, 19], [19]])
+        let replay = try await refiner.refine(input, job: .polishChinese)
+        #expect(replay.reusedBatchCount == 1)
+        #expect(replay.answeredLines == first.answeredLines)
+        #expect(model.recordedRequests.count == 3)
+    }
+
+    @Test func negativeFormatRetryLimitUsesOneAttempt() async throws {
+        let model = StubModel { _, _ in [] }
+        var configuration = Self.configuration(batchSize: 2)
+        configuration.maxFormatRetries = -1
+        let input = Self.segments(2)
+        let result = try await SubtitleRefiner(client: model, configuration: configuration).refine(input, job: .polishChinese)
+        #expect(result.answeredLines.isEmpty)
+        #expect(result.segments == input)
+        #expect(model.recordedRequests.count == 1)
+    }
+
+    @Test func decodesNumericStringIDsButStillRejectsInvalidLines() throws {
+        let json = #"{"lines":[{"id":"5","text":"translated","source":"original","drop":false},{"id":6,"text":"integer"},{"id":"bad","text":"invalid ID"},{"id":"7","text":null}]}"#
+        let reply = try JSONDecoder().decode(SubtitlePrompt.Reply.self, from: Data(json.utf8))
+        #expect(reply.lines.map(\.id) == [5, 6])
+        #expect(reply.lines.first?.text == "translated")
+        #expect(reply.lines.first?.source == "original")
+        #expect(reply.lines.first?.drop == false)
+        #expect(reply.lines.last?.source == nil)
+        #expect(reply.lines.last?.drop == nil)
+    }
+
     @Test func keepsOriginalTextForLinesTheModelNeverReturns() async throws {
         // Always drops the last line and invents an id that was not asked for.
         let model = StubModel { lines, _ in Array(lines.map { ($0.id, "new") }.dropLast()) + [(999, "invented")] }

@@ -51,6 +51,7 @@ public struct SubtitleRefiner: Sendable {
     public struct Configuration: Sendable {
         public var model: String
         public var batchSize = 20
+        public var maxFormatRetries = 2
         public var contextLineCount = 8
         /// Scenes in flight at once.
         public var concurrentSceneCount = 4
@@ -79,6 +80,7 @@ public struct SubtitleRefiner: Sendable {
 
     public init(client: any StructuredChatCompleting, configuration: Configuration, cache: LLMReplyCache? = nil) {
         var configuration = configuration
+        configuration.maxFormatRetries = max(configuration.maxFormatRetries, 0)
         configuration.contextLineCount = max(configuration.contextLineCount, 0)
         configuration.earlierBatchSummaryCount = max(configuration.earlierBatchSummaryCount, 0)
         self.client = client
@@ -352,7 +354,7 @@ public struct SubtitleRefiner: Sendable {
         let earlierBatches: [String]
     }
 
-    /// Usable answers for the requested ids; asks once more if any are missing.
+    /// Usable answers for the requested ids; retries if any are missing.
     private func requestLines(_ request: BatchRequest, context: SceneContext) async throws -> (BatchAnswer, wasCached: Bool) {
         let originals = Dictionary(uniqueKeysWithValues: request.lines.map { ($0.id, $0.text) })
         // Without the summaries and the context's earlier answers: they depend
@@ -380,9 +382,10 @@ public struct SubtitleRefiner: Sendable {
 
         var pending = request.lines
         var best = BatchAnswer()
-        var firstReply: SubtitlePrompt.Reply?
+        var acceptedReplies: [SubtitlePrompt.Reply] = []
         let batch = request.lines.map(\.id)
-        for attempt in 0..<2 {
+        for attempt in 0...configuration.maxFormatRetries {
+            let isLastAttempt = attempt == configuration.maxFormatRetries
             try Task.checkCancellation()
             // Don't pay to generate good lines twice. Include their translations
             // as context for a repair, preserving the original ids and timing.
@@ -426,34 +429,36 @@ public struct SubtitleRefiner: Sendable {
                 try Task.checkCancellation()
             } catch where Task.isCancelled {
                 throw CancellationError()
-            } catch LLMServiceError.emptyResponse where attempt == 0 {
+            } catch LLMServiceError.emptyResponse where !isLastAttempt {
                 continue
             } catch where best.count > 0 && !Self.endsTheRun(error) {
                 best.repairFailure = error.localizedDescription
-                break  // Keep the usable answers from the first attempt.
+                break  // Keep the usable answers from earlier attempts.
             }
             let reply: SubtitlePrompt.Reply
             do {
                 reply = try JSONDecoder().decode(SubtitlePrompt.Reply.self, from: data)
             } catch {
-                if attempt == 0 { continue }
+                if !isLastAttempt { continue }
                 guard best.count > 0 else { throw error }
                 best.repairFailure = error.localizedDescription
                 break
             }
-            if best.count == 0 {
+            let acceptedCount = best.count
+            if acceptedCount == 0 {
                 best = resolve(reply, originals: originals, context: context)
             } else {
                 for line in reply.lines { accept(line, into: &best, originals: originals, context: context) }
             }
+            if cacheKey != nil, best.count > acceptedCount { acceptedReplies.append(reply) }
             if best.count == originals.count {
                 try Task.checkCancellation()
                 if let cacheKey, let cache {
-                    if let firstReply {
+                    if acceptedReplies.count > 1 {
                         // Replay the raw lines in acceptance order. Saving cleaned
                         // text would strip a second timestamp on the next run.
                         let merged = SubtitlePrompt.Reply(
-                            lines: firstReply.lines + reply.lines, batchSummary: best.batchSummary, sceneSummary: best.sceneSummary
+                            lines: acceptedReplies.flatMap(\.lines), batchSummary: best.batchSummary, sceneSummary: best.sceneSummary
                         )
                         cache.store(try JSONEncoder().encode(merged), for: cacheKey)
                     } else {
@@ -462,7 +467,6 @@ public struct SubtitleRefiner: Sendable {
                 }
                 break
             }
-            if attempt == 0, cacheKey != nil, best.count > 0 { firstReply = reply }
             pending.removeAll { best.lines[$0.id] != nil || best.dropped.contains($0.id) }
         }
         return (best, false)
