@@ -10,12 +10,13 @@ final class AppStatusPresenter {
     private let progressBar = NSProgressIndicator()
     private let dockView: NSView
     private var binder: ObservationBinder?
-    /// A run is going whose end has not been announced. Two runs in a row can
-    /// have equal summaries, so the summary itself cannot tell them apart.
-    private var awaitsRunEnd = false
+    /// Stop retains the last completed run. Announce each run at most once
+    /// even when two consecutive runs have the same file counts.
+    private var lastFinishedRunID: UUID?
 
     init(viewModel: ActivityViewModel) {
         self.viewModel = viewModel
+        lastFinishedRunID = viewModel.finishedRun?.id
 
         let iconView = NSImageView(image: NSApp.applicationIconImage)
         iconView.imageScaling = .scaleProportionallyUpOrDown
@@ -53,13 +54,9 @@ final class AppStatusPresenter {
         }
         dockTile.display()
 
-        let finishedRun = viewModel.finishedRun
-        if viewModel.isBusy {
-            awaitsRunEnd = true
-        } else if awaitsRunEnd, let finishedRun {
-            awaitsRunEnd = false
-            notify(finishedRun)
-        }
+        guard let run = viewModel.finishedRun, run.id != lastFinishedRunID else { return }
+        lastFinishedRunID = run.id
+        if !viewModel.isBusy { notify(run) }
     }
 
     private func notify(_ run: ActivityViewModel.RunSummary) {

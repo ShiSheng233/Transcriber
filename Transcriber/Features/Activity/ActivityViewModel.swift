@@ -56,7 +56,7 @@ final class ActivityViewModel {
     private(set) var isBusy = false
     /// Files whose failure, warning or cancellation the list and banner show.
     private var flaggedJobIDs: Set<UUID> = []
-    /// "2 of 5" while several files are queued.
+    /// A queue position, or how many files are being recognized in parallel.
     private(set) var queuePositionText: String?
     /// The running job's step, e.g. "Transcribing".
     private(set) var stepText: String?
@@ -217,12 +217,7 @@ final class ActivityViewModel {
         } else {
             queueFraction = nil
         }
-        if isBusy, jobs.count > 1 {
-            let finished = jobs.filter(\.status.isFinished).count
-            queuePositionText = String(localized: "\(min(finished + 1, jobs.count)) of \(jobs.count)")
-        } else {
-            queuePositionText = nil
-        }
+        queuePositionText = isBusy ? Self.positionText(for: jobs.lazy.map(\.status)) : nil
         guard let running else {
             stepText = nil
             fractionCompleted = nil
@@ -257,6 +252,24 @@ final class ActivityViewModel {
             detail += ", " + remaining
         }
         progressDetailText = detail
+    }
+
+    /// The bar and ETA still describe the first active file, whose row omits
+    /// its own progress. A language-model step may be ahead of both ASR files.
+    static func positionText(for statuses: some Collection<JobStatus>) -> String? {
+        guard statuses.count > 1 else { return nil }
+        func recognizing(_ status: JobStatus) -> Bool {
+            switch status {
+            case .loadingModel, .decodingAudio, .detectingSpeech, .transcribing: true
+            default: false
+            }
+        }
+        let count = statuses.count(where: recognizing)
+        if count > 1, let first = statuses.first(where: { !$0.isFinished && $0 != .queued }) {
+            return recognizing(first) ? String(localized: "\(count) in parallel") : String(localized: "+ \(count) transcribing")
+        }
+        let finished = statuses.count(where: \.isFinished)
+        return String(localized: "\(min(finished + 1, statuses.count)) of \(statuses.count)")
     }
 
     /// From the pace so far; nothing until there is enough to go on.

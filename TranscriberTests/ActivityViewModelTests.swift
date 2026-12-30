@@ -7,6 +7,16 @@ struct ActivityViewModelTests {
     private static let timeout = Duration.seconds(2)
     private static let pollInterval = Duration.milliseconds(10)
 
+    @Test func theActivityBarReportsParallelRecognitionWithoutCountingWaitingLLMSteps() {
+        let speech = JobStatus.transcribing(completedChunks: 2, totalChunks: 5)
+        let refining = JobStatus.refining(completedBatches: 0, totalBatches: 1)
+        #expect(ActivityViewModel.positionText(for: [speech]) == nil)
+        #expect(ActivityViewModel.positionText(for: [.completed, speech, .queued]) == "2 of 3")
+        #expect(ActivityViewModel.positionText(for: [.completed, speech, .decodingAudio, .queued]) == "2 in parallel")
+        #expect(ActivityViewModel.positionText(for: [refining, refining, .detectingSpeech, speech]) == "+ 2 transcribing")
+        #expect(ActivityViewModel.positionText(for: [refining, refining, speech]) == "1 of 3")
+    }
+
     private func waitForEntries(_ count: Int, in activity: ActivityViewModel) async throws {
         let deadline = ContinuousClock.now + Self.timeout
         while activity.entries.count < count {
